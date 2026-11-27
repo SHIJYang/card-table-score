@@ -78,6 +78,16 @@ export const useCamerasStore = defineStore('camera', {
       else await this.startCamera(videoElement);
     },
 
+    // 空闲预热：提前下载 wasm 与模型，用户点开摄像头时无需再等
+    warmupHandTracking() {
+      if (handLandmarker) return
+      const connection = navigator.connection
+      if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return
+      ensureHandLandmarker().catch((err) => {
+        console.warn('Hand tracking warmup failed:', err)
+      })
+    },
+
     async startCamera(videoElement) {
       if (this.isLoading || this.isCameraOpen) return;
       this.isLoading = true;

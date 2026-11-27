@@ -20,6 +20,7 @@
 
             <button 
               @click="toggleCamera" 
+              @pointerenter="cameraStore.warmupHandTracking()"
               :class="{ active: cameraStore.isCameraOpen }" 
               title="开启摄像头/手势"
             >
@@ -237,7 +238,6 @@ const ctx = {
   photoMeshes: [],     // 照片组列表
   loadedPhotoKeys: new Set(), // 防止重复加载
   dummy: new THREE.Object3D(), // 用于 InstancedMesh 的临时变换对象
-  tempColor: new THREE.Color(),
   disposed: false,
 
   // 聚焦模式专用变量
@@ -273,6 +273,14 @@ let rafId = null; // requestAnimationFrame ID
 
 onMounted(async () => {
   initScene(); // 初始化 Three.js 场景
+
+  // 空闲时预热手势模型（wasm + 模型），避免点击摄像头后长时间等待
+  const warmup = () => cameraStore.warmupHandTracking()
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(warmup, { timeout: 2000 })
+  } else {
+    setTimeout(warmup, 1500)
+  }
 
   // 通过 picturestore 取图（不污染图片页的筛选/分页状态）
   const photos = await imageStore.fetchTreePhotos(TREE_PHOTO_LIMIT);
@@ -348,7 +356,7 @@ const handleModeChange = (modeKey) => {
     // 聚合：回到全景，开启自动旋转
     ctx.rig.flyTo(overviewPos, centerTarget, 1500, () => {
       ctx.controls.autoRotate = true;
-      ctx.controls.autoRotateSpeed = 2.0;
+      ctx.controls.autoRotateSpeed = 0.9;
     });
   } else if (modeKey === 'scatter') {
     // 散开：全景但停止旋转
@@ -375,10 +383,6 @@ const applyThemeProgress = (k) => {
   THEME_KEYS.forEach((key) => {
     const material = ctx.materials[key];
     if (material) material.color.lerpColors(themeTransition.from[key], themeTransition.to[key], k);
-  });
-  const frameColor = ctx.tempColor.lerpColors(themeTransition.from.gold, themeTransition.to.gold, k);
-  ctx.photoMeshes.forEach((group) => {
-    if (group.children[1]) group.children[1].material.color.copy(frameColor);
   });
 };
 
@@ -419,17 +423,30 @@ const randomSpherePoint = (r) => {
                            r * Math.cos(phi));
 };
 
-// 下载图片并降采样：原图 4000px 级，直接当纹理会占用大量显存并拖慢首屏
-const loadPhotoBitmap = async (url) => {
+// 下载图片、降采样并转成纹理。
+// 注意：ImageBitmap 直接建纹理在部分浏览器会上下/左右颠倒，
+// 统一先绘制到 canvas 再生成 CanvasTexture，保证照片方向正确。
+const loadPhotoTexture = async (url) => {
   const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const blob = await res.blob();
+
+  let bitmap;
   try {
-    return await createImageBitmap(blob, { resizeWidth: MAX_TEXTURE_SIZE, resizeQuality: 'medium' });
+    bitmap = await createImageBitmap(blob, { resizeWidth: MAX_TEXTURE_SIZE, resizeQuality: 'medium' });
   } catch {
-    // 少数浏览器不支持 resize 选项，退回原始尺寸
-    return await createImageBitmap(blob);
+    bitmap = await createImageBitmap(blob);
   }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext('2d').drawImage(bitmap, 0, 0);
+  bitmap.close?.();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 };
 
 // 添加一张照片（带边框）
@@ -437,13 +454,13 @@ const addPhotoMesh = async (url, key) => {
   if (!url || !key || ctx.disposed || ctx.loadedPhotoKeys.has(key)) return;
   ctx.loadedPhotoKeys.add(key);
 
-  let bitmap;
+  let tex;
   try {
-    bitmap = await loadPhotoBitmap(url);
+    tex = await loadPhotoTexture(url);
   } catch {
     try {
       // CDN 直连失败时退回代理
-      bitmap = await loadPhotoBitmap(toProxyUrl(url));
+      tex = await loadPhotoTexture(toProxyUrl(url));
     } catch (err) {
       ctx.loadedPhotoKeys.delete(key);
       console.warn('[trees] 图片加载失败:', url, err?.message || err);
@@ -452,38 +469,27 @@ const addPhotoMesh = async (url, key) => {
   }
 
   if (ctx.disposed) {
-    bitmap.close?.();
+    tex.image?.close?.();
+    tex.dispose();
     return;
   }
 
-  const tex = new THREE.Texture(bitmap);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-
-  const ratio = bitmap.width / bitmap.height;
+  const ratio = tex.image.width / tex.image.height;
   const w = ratio >= 1 ? 5 : 5 * ratio;
   const h = ratio >= 1 ? 5 / ratio : 5;
 
-  // 创建照片平面
+  // 创建照片平面：正反面各一张，保证从任何角度看到的照片方向都是正的（不会镜像）
   const geometry = new THREE.PlaneGeometry(w, h);
-  const material = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+  const material = new THREE.MeshBasicMaterial({ map: tex, side: THREE.FrontSide });
   const photoMesh = new THREE.Mesh(geometry, material);
+  const backMesh = new THREE.Mesh(geometry, material);
+  backMesh.rotation.y = Math.PI;
+  backMesh.position.z = -0.002;
 
-  // 创建边框（Box）
-  const frameGeo = new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.2);
-  const currentTheme = THEMES[currentThemeIndex.value];
-  const frameMat = new THREE.MeshStandardMaterial({
-    color: currentTheme.gold,
-    roughness: 0.3,
-    metalness: 0.8
-  });
-  const frameMesh = new THREE.Mesh(frameGeo, frameMat);
-  frameMesh.position.z = -0.11;
-
-  // 组合照片+边框
+  // 组合照片（正反面）
   const group = new THREE.Group();
   group.add(photoMesh);
-  group.add(frameMesh);
+  group.add(backMesh);
 
   // 计算初始位置（在树形分布上）
   const h_pos = (Math.random() - 0.5) * CONFIG.treeHeight;
@@ -496,7 +502,8 @@ const addPhotoMesh = async (url, key) => {
   const scatterPos = randomSpherePoint(60 + Math.random() * 20);
 
   group.position.copy(treePos);
-  group.lookAt(new THREE.Vector3(0, treePos.y, 0)); // 朝向树干
+  group.lookAt(new THREE.Vector3(0, treePos.y, 0)); // 先朝向树干
+  group.rotateY(Math.PI); // 再转 180°，让正面朝外，外部视角看到的是正向照片
 
   // 存储位置信息供后续动画使用
   group.userData = {
@@ -562,7 +569,7 @@ const initScene = () => {
   ctx.controls = new OrbitControls(ctx.camera, ctx.renderer.domElement);
   ctx.controls.enableDamping = true;
   ctx.controls.autoRotate = true;
-  ctx.controls.autoRotateSpeed = 2.0;
+  ctx.controls.autoRotateSpeed = 0.9;
 
 
   ctx.rig = new CameraRig(ctx.camera, ctx.controls);
@@ -571,16 +578,16 @@ const initScene = () => {
   // 后期处理：添加泛光（Bloom）
   ctx.composer = new EffectComposer(ctx.renderer);
   ctx.composer.addPass(new RenderPass(ctx.scene, ctx.camera));
-  // 泛光强度调低：金属粒子旋转时不再高频闪烁
-  ctx.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.8, 0.3, 0.9));
+  // 泛光只保留很轻微的一层，阈值提高，避免粒子高光被放大成闪点
+  ctx.composer.addPass(new UnrealBloomPass(new THREE.Vector2(w, h), 0.45, 0.25, 1.0));
 
   // 环境光（使用 RoomEnvironment 模拟室内光照）
   const pmrem = new THREE.PMREMGenerator(ctx.renderer);
   ctx.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
   // 添加光源
-  ctx.scene.add(new THREE.AmbientLight(0xffffff, 0.2));
-  const spot = new THREE.SpotLight(0xffddaa, 100);
+  ctx.scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+  const spot = new THREE.SpotLight(0xffddaa, 40);
   spot.position.set(50, 100, 50);
   ctx.scene.add(spot);
 
@@ -596,11 +603,13 @@ const initScene = () => {
 
 // 创建四类粒子（使用 InstancedMesh 提升性能）
 const createParticles = () => {
+  // 降低金属度、提高粗糙度并去掉 transmission：
+  // 之前镜面反射 + 透射材质在旋转时会高频闪点，还额外增加渲染开销
   const mats = {
-    gold: new THREE.MeshPhysicalMaterial({ color: THEMES[0].gold, metalness: 1.0, roughness: 0.1 }),
-    silver: new THREE.MeshPhysicalMaterial({ color: THEMES[0].silver, metalness: 0.9, roughness: 0.2 }),
-    gem: new THREE.MeshPhysicalMaterial({ color: THEMES[0].gem, metalness: 0.1, roughness: 0, transmission: 0.6, thickness: 1 }), // 半透明宝石
-    emerald: new THREE.MeshPhysicalMaterial({ color: THEMES[0].emerald, metalness: 0.2, roughness: 0.1, transmission: 0.5 })
+    gold: new THREE.MeshPhysicalMaterial({ color: THEMES[0].gold, metalness: 0.7, roughness: 0.35 }),
+    silver: new THREE.MeshPhysicalMaterial({ color: THEMES[0].silver, metalness: 0.65, roughness: 0.4 }),
+    gem: new THREE.MeshPhysicalMaterial({ color: THEMES[0].gem, metalness: 0.2, roughness: 0.3, transparent: true, opacity: 0.9 }),
+    emerald: new THREE.MeshPhysicalMaterial({ color: THEMES[0].emerald, metalness: 0.3, roughness: 0.3, transparent: true, opacity: 0.9 })
   };
   ctx.materials = mats;
 
@@ -626,7 +635,7 @@ const createParticles = () => {
         scatterPos,
         currentPos: treePos.clone(),
         scale: 0.5 + Math.random() * 0.5,
-        rotSpeed: { x: (Math.random() - 0.5) * 0.02, y: (Math.random() - 0.5) * 0.02 },
+        rotSpeed: { x: (Math.random() - 0.5) * 0.004, y: (Math.random() - 0.5) * 0.004 },
         rotation: new THREE.Euler(Math.random() * Math.PI, Math.random() * Math.PI, 0)
       });
 
