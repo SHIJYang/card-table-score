@@ -31,6 +31,10 @@
             <button @click="forceNextTheme" title="切换主题颜色">
               🎨
             </button>
+
+            <button @click="showGuide = true" title="手势指引">
+              📖
+            </button>
           </div>
         </div>
 
@@ -40,6 +44,26 @@
             {{ cameraStore.gesture.name }}
           </div>
         </div>
+
+        <transition name="pop">
+          <div v-if="showGuide" class="guide-overlay" @click.self="showGuide = false">
+            <div class="guide-panel">
+              <h3>✋ 手势指引</h3>
+              <p class="guide-sub">打开摄像头后，对着镜头做手势即可控制画面</p>
+              <ul class="guide-list">
+                <li v-for="g in gestureGuide" :key="g.name">
+                  <span class="guide-icon">{{ g.icon }}</span>
+                  <span class="guide-text">
+                    <strong>{{ g.name }}</strong>
+                    <span>{{ g.desc }}</span>
+                  </span>
+                </li>
+              </ul>
+              <p class="guide-tip">手势保持约 0.5 秒生效 · 手离摄像头 30–60cm · 光线充足更准确</p>
+              <button class="guide-close" @click="showGuide = false">知道了</button>
+            </div>
+          </div>
+        </transition>
       </div>
     </transition>
 
@@ -220,6 +244,28 @@ const uiHidden = ref(false);     // 是否隐藏 UI
 const showLetter = ref(false);   // 是否显示信件
 const currentState = ref('tree'); // 当前模式
 const currentThemeIndex = ref(0); // 当前主题索引
+
+// 手势指引
+const showGuide = ref(false);
+const GUIDE_SEEN_KEY = 'trees-gesture-guide-seen';
+const gestureGuide = [
+  { icon: '👊', name: '握拳', desc: '照片聚合成圣诞树' },
+  { icon: '🖐', name: '张开手掌', desc: '散开成星云；左右移动旋转，上下移动缩放' },
+  { icon: '✌️', name: '剪刀手', desc: '进入照片特写' },
+  { icon: '👍', name: '点赞', desc: '切换主题颜色' },
+  { icon: '✋', name: '四指张开', desc: '切换主题颜色' },
+  { icon: '👌', name: 'OK 手势', desc: '打开告白信件（每次间隔 3 秒）' }
+];
+
+// 首次打开摄像头时自动展示一次指引
+watch(
+  () => cameraStore.isCameraOpen,
+  (open) => {
+    if (!open || localStorage.getItem(GUIDE_SEEN_KEY)) return;
+    showGuide.value = true;
+    localStorage.setItem(GUIDE_SEEN_KEY, '1');
+  }
+);
 
 // Three.js 上下文对象（集中管理所有 3D 对象）
 const ctx = {
@@ -834,6 +880,41 @@ const animate = () => {
   font-size: 10px; background: rgba(0,0,0,0.5); padding: 2px; transform: scaleX(-1);
 }
 .gesture-feedback.detected { color: #00ff88; }
+
+/* 手势指引 */
+.guide-overlay {
+  position: absolute; inset: 0; z-index: 120;
+  background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(6px);
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; pointer-events: auto;
+}
+.guide-panel {
+  width: min(92vw, 360px); max-height: 82vh; overflow-y: auto;
+  background: rgba(20, 20, 20, 0.88);
+  border: 1px solid rgba(212, 175, 55, 0.35);
+  border-radius: 16px; padding: 22px 24px; color: #eee;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+.guide-panel h3 { font-size: 1.1rem; margin-bottom: 6px; color: #d4af37; }
+.guide-sub { font-size: 0.8rem; color: #aaa; margin-bottom: 14px; }
+.guide-list { list-style: none; display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; }
+.guide-list li { display: flex; gap: 10px; align-items: flex-start; }
+.guide-icon {
+  width: 34px; height: 34px; flex: 0 0 34px; font-size: 1.2rem;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.06); border-radius: 10px;
+}
+.guide-text { display: flex; flex-direction: column; gap: 1px; font-size: 0.85rem; }
+.guide-text strong { color: #fff; font-weight: 600; }
+.guide-text span { color: #bbb; line-height: 1.4; }
+.guide-tip { margin-top: 14px; font-size: 0.72rem; color: #888; }
+.guide-close {
+  margin-top: 16px; width: 100%; padding: 9px;
+  border-radius: 10px; border: 1px solid rgba(212, 175, 55, 0.5);
+  background: rgba(212, 175, 55, 0.15); color: #d4af37;
+  cursor: pointer; transition: all 0.2s;
+}
+.guide-close:hover { background: rgba(212, 175, 55, 0.3); }
 
 .letter-overlay {
   position: absolute; inset: 0; background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center; z-index: 100; backdrop-filter: blur(5px);
