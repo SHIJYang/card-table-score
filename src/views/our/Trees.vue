@@ -45,6 +45,10 @@
           </div>
         </div>
 
+        <div v-if="cameraStore.cameraError && !cameraStore.isCameraOpen" class="camera-error">
+          {{ cameraStore.cameraError }}
+        </div>
+
         <transition name="pop">
           <div v-if="showGuide" class="guide-overlay" @click.self="showGuide = false">
             <div class="guide-panel">
@@ -880,6 +884,16 @@ const animate = () => {
   font-size: 10px; background: rgba(0,0,0,0.5); padding: 2px; transform: scaleX(-1);
 }
 .gesture-feedback.detected { color: #00ff88; }
+
+/* 摄像头错误提示 */
+.camera-error {
+  position: absolute; top: 135px; right: 20px; z-index: 30;
+  max-width: 200px; padding: 8px 10px; border-radius: 8px;
+  font-size: 12px; line-height: 1.4; color: #ffb4b4;
+  background: rgba(60, 0, 0, 0.6);
+  border: 1px solid rgba(255, 80, 80, 0.4);
+  pointer-events: auto;
+}
 
 /* 手势指引 */
 .guide-overlay {

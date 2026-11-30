@@ -12,6 +12,25 @@ let activeVideo = null;
 const WASM_PATH = '/mediapipe/wasm';
 const MODEL_PATH = '/mediapipe/hand_landmarker.task';
 
+// 将浏览器摄像头异常转换为可读提示
+function cameraErrorMessage(err) {
+  switch (err?.name) {
+    case 'NotFoundError':
+    case 'DevicesNotFoundError':
+      return '未检测到摄像头，请检查设备连接或系统相机权限';
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+      return '摄像头权限被拒绝，请点击地址栏图标允许访问';
+    case 'NotReadableError':
+    case 'TrackStartError':
+      return '摄像头被其他应用占用，请关闭后重试';
+    case 'OverconstrainedError':
+      return '当前摄像头不支持所需分辨率，请更换设备重试';
+    default:
+      return '摄像头启动失败，请稍后重试';
+  }
+}
+
 // 初始化一次、全局复用；失败时清空以便下次重试
 function ensureHandLandmarker() {
   if (!landmarkerPromise) {
@@ -44,6 +63,7 @@ export const useCamerasStore = defineStore('camera', {
     isCameraOpen: false,
     isLoading: false,
     isHandDetected: false,
+    cameraError: '', // 摄像头启动失败提示（无设备 / 无权限 / 被占用）
     
     // 手势状态
     gesture: {
@@ -91,6 +111,13 @@ export const useCamerasStore = defineStore('camera', {
     async startCamera(videoElement) {
       if (this.isLoading || this.isCameraOpen) return;
       this.isLoading = true;
+      this.cameraError = '';
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.isLoading = false;
+        this.cameraError = '当前环境无法调用摄像头，请通过 HTTPS 访问并允许相机权限';
+        return;
+      }
 
       let stream = null;
       try {
@@ -126,6 +153,7 @@ export const useCamerasStore = defineStore('camera', {
         activeVideo = null;
         this.isCameraOpen = false;
         this.isLoading = false;
+        this.cameraError = cameraErrorMessage(err);
       }
     },
 
