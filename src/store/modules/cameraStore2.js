@@ -340,19 +340,6 @@ export const useCamerasStore = defineStore('camera', {
         case 'POINTING':    // ✌️ 放大
           this.triggerEvent('mode', 'zoom');
           break;
-
-        case 'OK':          // 👌 告白 (一次性触发)
-          // OK手势要求极高的置信度
-          if (this.gesture.confidence > 95) { 
-            if (now - this.lastLetterTime > 3000) { 
-              this.triggerEvent('letter', true);
-              this.lastLetterTime = now;
-              
-              // 【关键】触发成功后，强制重置并锁定！
-              this.forceResetAfterTrigger();
-            }
-          }
-          break;
           
         case 'OPEN_NO_THUMB':
           this.trySwitchTheme(now);

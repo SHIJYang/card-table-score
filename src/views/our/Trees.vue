@@ -258,7 +258,7 @@ const gestureGuide = [
   { icon: '✌️', name: '剪刀手', desc: '进入照片特写' },
   { icon: '👍', name: '点赞', desc: '切换主题颜色' },
   { icon: '✋', name: '四指张开', desc: '切换主题颜色' },
-  { icon: '👌', name: 'OK 手势', desc: '打开告白信件（每次间隔 3 秒）' }
+ 
 ];
 
 // 首次打开摄像头时自动展示一次指引
