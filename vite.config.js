@@ -9,8 +9,7 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import Icons from 'unplugin-icons/vite'
 import IconsResolver from 'unplugin-icons/resolver'
 
-// 优化插件
-import viteCompression from 'vite-plugin-compression'
+// 优化插件（分析报告仅在 ANALYZE=1 时生成）
 import { visualizer } from 'rollup-plugin-visualizer'
 
 export default defineConfig({
@@ -51,13 +50,11 @@ export default defineConfig({
       autoInstall: true,
     }),
 
-    viteCompression({
-      verbose: true,
-      threshold: 10240,
-      algorithm: 'gzip',
-      ext: '.gz',
-    }),
-    visualizer({ open: false, filename: 'stats.html' }),
+    // 构建时不再预压缩：服务器 nginx 已开启 gzip，预生成的 .gz 不会被使用，
+    // 反而让构建（尤其 2G 内存的小服务器）额外消耗大量内存和时间。
+    ...(process.env.ANALYZE === '1'
+      ? [visualizer({ open: false, filename: 'stats.html' })]
+      : []),
 
     // 🚀 通用图片代理（仅开发环境；生产环境由 Vercel Serverless api/proxy-img.js 提供）
     {
