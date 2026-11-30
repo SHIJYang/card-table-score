@@ -91,7 +91,7 @@ onUnmounted(() => {
 /* 全局样式保持不变 */
 #app {
   min-height: 100vh;
-  width: 100vw;
+  width: 100%;
   font-family:
     -apple-system,
     BlinkMacSystemFont,

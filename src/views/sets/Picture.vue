@@ -346,26 +346,24 @@ const handleCommand = (command, image) => {
   }
 }
 
-const handleDeleteImage = (key) => {
-  ElMessageBox.confirm('确定永久删除这张图片吗？', '删除确认', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
-    center: true,
-  })
-    .then(() => {
-      try {
-        imageStore.removeImage(key)
-        ElMessage.success("删除成功")
-      } catch (error) {
-        console.error(error)
-      }
+const handleDeleteImage = async (key) => {
+  try {
+    await ElMessageBox.confirm('确定永久删除这张图片吗？', '删除确认', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning',
+      center: true,
+      confirmButtonClass: 'el-button--danger',
+      customClass: 'mobile-delete-confirm',
     })
-    .catch(() => {
-      ElMessage({
-        type: 'info',
-        message: '已取消删除',
-      })
-    })
+    // 等接口真正成功再提示，失败时由请求拦截器报错
+    await imageStore.removeImage(key)
+    ElMessage.success('删除成功')
+  } catch (action) {
+    if (action === 'cancel' || action === 'close') {
+      ElMessage.info('已取消删除')
+    }
+  }
 }
 
 const handleBatchDelete = async () => {
@@ -462,8 +460,9 @@ const refreshAlbumList = async () => {
   padding: 10px;
   max-width: 1200px;
   margin: 0 auto;
-  min-height: 100vh;
-  padding-bottom: 70px;
+  box-sizing: border-box;
+  /* 预留底部固定操作栏（含 iPhone 安全区），避免最后一行被遮挡 */
+  padding-bottom: calc(80px + env(safe-area-inset-bottom));
   background-color: var(--app-bg);
 }
 
@@ -557,7 +556,8 @@ const refreshAlbumList = async () => {
   justify-content: space-between;
   align-items: center;
   position: sticky;
-  top: 0;
+  /* 顶部导航高 55px，吸顶时要停在导航下方，否则会滑到导航背后 */
+  top: 55px;
   z-index: 90;
   background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(8px);
@@ -611,8 +611,7 @@ html.dark .action-bar {
 
 /* 馃殌 鍏抽敭锛氭祻瑙堝櫒鍘熺敓璺宠繃绐楀彛澶栧厓绱犵殑缁樼敾/Layout/Paint */
 .image-item {
-  content-visibility: auto;
-  contain-intrinsic-size: 200px 200px;
+  min-width: 0;
 }
 
 .image-container {
@@ -729,13 +728,13 @@ html.dark .action-bar {
   right: 0;
   background: var(--card-bg);
   border-top: 1px solid var(--el-border-color-light);
-  height: 50px;
+  box-sizing: border-box;
+  min-height: 50px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0 16px;
-  z-index: 100;
-  padding-bottom: env(safe-area-inset-bottom);
+  padding: 6px 16px calc(6px + env(safe-area-inset-bottom));
+  z-index: 95;
 }
 
 .left-action {
