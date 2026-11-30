@@ -27,3 +27,10 @@ stats.html
 *.sw?
 .DS_Store
 Thumbs.db
+
+# IDE / Agent 工具产物
+.zcode/
+.zcodeignore
+.trae/
+.trae-html-share-packages/
+.screenshots/
