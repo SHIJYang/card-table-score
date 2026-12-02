@@ -6,74 +6,89 @@
       <el-skeleton :rows="3" animated />
     </div>
 
-    <div v-else class="waterfall-container" ref="containerRef">
-      <div v-for="(item, index) in items" :key="item.id" class="waterfall-item">
-        <el-card shadow="hover" :body-style="{ padding: '0px' }" class="photo-card" @mouseenter="onMouseEnter($event)"
-          @mouseleave="onMouseLeave($event)">
-          <div class="image-box" :style="{ aspectRatio: `${item.width} / ${item.height}` }">
-            <el-image class="real-image" :src="item.thumb" :alt="item.title" loading="lazy" fit="cover"
-              :preview-src-list="previewList" :initial-index="index" hide-on-click-modal preview-teleported>
-              <template #placeholder>
-                <div class="image-slot loading">
-                  <el-icon class="is-loading">
-                    <Loading />
-                  </el-icon>
-                </div>
-              </template>
-              <template #error>
-                <div class="image-slot error">
-                  <el-icon>
-                    <Picture />
-                  </el-icon>
-                </div>
-              </template>
-            </el-image>
+    <template v-else>
+      <Masonry
+        :items="items"
+        :column-width="columnWidth"
+        :gap="gap"
+        :radius="10"
+        animate-from="bottom"
+        :stagger="0.045"
+        :duration="0.62"
+        :bounce="0.16"
+        hover-effect="zoom"
+        captions="hover"
+        :lightbox="true"
+        :draggable="true"
+        @reorder="onReorder"
+      />
 
-            <div class="card-overlay">
-              <span class="text-truncate">{{ item.title }}</span>
-            </div>
-          </div>
-        </el-card>
+      <!-- 无限滚动哨兵：放到瀑布流下方，靠近视口就加载下一页 -->
+      <div v-show="hasMore" ref="sentinelRef" class="scroll-sentinel">
+        <el-icon class="is-loading"><Loading /></el-icon>
       </div>
-
-      <!-- 无限滚动哨兵 -->
-      <div v-show="imageStore.imagePagination.current_page < imageStore.imagePagination.last_page"
-        ref="sentinelRef" class="scroll-sentinel" />
-    </div>
+    </template>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
-import { Picture, Loading } from '@element-plus/icons-vue'
+import { computed, onMounted, onUnmounted, ref, nextTick, watch } from 'vue'
+import { Loading } from '@element-plus/icons-vue'
 import { useImageStore } from '@/store'
-import gsap from 'gsap'
+import Masonry from '@/components/masonry/Masonry.vue'
 
 const imageStore = useImageStore()
-const containerRef = ref(null)
 const sentinelRef = ref(null)
 
-// --- 数据处理 ---
+// 列宽随视口变化：大屏更宽的图，手机端保证 3 列
+const viewport = ref(typeof window !== 'undefined' ? window.innerWidth : 1200)
+const columnWidth = computed(() => {
+  const w = viewport.value
+  if (w < 400) return 108
+  if (w < 640) return 118
+  if (w < 768) return 130
+  if (w < 1100) return 190
+  return 240
+})
+const gap = computed(() => (viewport.value < 768 ? 8 : 12))
+
+const onResize = () => {
+  viewport.value = window.innerWidth
+}
+
+// --- 数据处理：缩略图铺网格，原图留给灯箱（full 字段） ---
 const items = computed(() => {
   const list = imageStore.imageList || []
-  return list.map(item => {
+  return list.map((item) => {
     const w = Number(item.width) || 200
     const h = Number(item.height) || 200
     return {
       id: item.key,
-      url: item.links?.url,
-      // 缩略图（最长边400px）做瀑布流展示，原图只用于点击预览
-      thumb: item.links?.thumbnail_url || item.links?.url,
+      img: item.links?.thumbnail_url || item.links?.url,
+      full: item.links?.url,
       width: w,
       height: h,
-      title: item.origin_name || '未命名图片'
+      title: item.origin_name || '未命名图片',
+      alt: item.origin_name || ''
     }
   })
 })
 
-const previewList = computed(() => items.value.map(item => item.url))
+const hasMore = computed(
+  () => imageStore.imagePagination.current_page < imageStore.imagePagination.last_page
+)
 
-// --- 无限滚动：滚动到底部附近再加载下一页，替代一次性递归加载全部 ---
+// --- 拖拽重排：把本地顺序回写到 store，翻页追加时保持用户排序 ---
+function onReorder(list) {
+  const orderMap = new Map(list.map((item, index) => [item.id, index]))
+  imageStore.imageList.sort((a, b) => {
+    const ai = orderMap.has(a.key) ? orderMap.get(a.key) : Number.MAX_SAFE_INTEGER
+    const bi = orderMap.has(b.key) ? orderMap.get(b.key) : Number.MAX_SAFE_INTEGER
+    return ai - bi
+  })
+}
+
+// --- 无限滚动 ---
 let scrollObserver = null
 let loadingMore = false
 
@@ -89,7 +104,7 @@ async function loadNextPage() {
     loadingMore = false
   }
 
-  // 追加后若哨兵仍在视口附近，继续补页（IntersectionObserver 对持续相交不会重复回调）
+  // 追加后若哨兵仍在视口附近，继续补页
   await nextTick()
   const el = sentinelRef.value
   if (el && el.getBoundingClientRect().top < window.innerHeight + 600) {
@@ -97,66 +112,29 @@ async function loadNextPage() {
   }
 }
 
-// --- GSAP 动画逻辑 ---
-// 只对新增项播放入场动画，翻页追加时已显示的图片不再重播
-watch(() => items.value.length, async (newLen, oldLen) => {
-  if (newLen > 0) {
-    await nextTick()
-
-    gsap.killTweensOf('.waterfall-item')
-    const all = containerRef.value?.querySelectorAll('.waterfall-item') ?? []
-    const targets = Array.from(all).slice(oldLen > 0 ? oldLen : 0)
-    if (targets.length === 0) return
-
-    gsap.fromTo(targets,
-      { opacity: 0, y: 50, scale: 0.95 },
-      {
-        opacity: 1,
-        y: 0,
-        scale: 1,
-        duration: 0.8,
-        stagger: { amount: 0.6, grid: "auto", from: "start" },
-        ease: "power3.out",
-        clearProps: "all"
-      }
-    )
-  }
-})
-
-// 2. 悬停微交互
-const onMouseEnter = (e) => {
-  const card = e.currentTarget
-  const img = card.querySelector('.real-image')
-  const overlay = card.querySelector('.card-overlay')
-
-  gsap.to(card, { y: -4, boxShadow: "0 8px 16px rgba(0,0,0,0.15)", duration: 0.3 })
-  if (img) gsap.to(img, { scale: 1.05, duration: 0.4 })
-  if (overlay) gsap.to(overlay, { opacity: 1, duration: 0.3 })
-}
-
-const onMouseLeave = (e) => {
-  const card = e.currentTarget
-  const img = card.querySelector('.real-image')
-  const overlay = card.querySelector('.card-overlay')
-
-  gsap.to(card, { y: 0, boxShadow: "0 0 0 rgba(0,0,0,0)", duration: 0.3 })
-  if (img) gsap.to(img, { scale: 1, duration: 0.4 })
-  if (overlay) gsap.to(overlay, { opacity: 0, duration: 0.3 })
-}
-
 onMounted(() => {
+  window.addEventListener('resize', onResize, { passive: true })
   if (items.value.length === 0) imageStore.fetchImages()
 
   scrollObserver = new IntersectionObserver(
     (entries) => {
       if (entries[0].isIntersecting) loadNextPage()
     },
-    { rootMargin: '600px 0px' } // 提前 600px 开始加载下一页
+    { rootMargin: '600px 0px' }
   )
-  if (sentinelRef.value) scrollObserver.observe(sentinelRef.value)
+  watch(
+    sentinelRef,
+    (el) => {
+      if (!el) return
+      scrollObserver?.disconnect()
+      scrollObserver?.observe(el)
+    },
+    { immediate: true, flush: 'post' }
+  )
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', onResize)
   if (scrollObserver) scrollObserver.disconnect()
 })
 </script>
@@ -164,7 +142,9 @@ onUnmounted(() => {
 <style scoped>
 .photo-wall-wrapper {
   width: 100%;
-  height: 100%;
+  min-height: 100%;
+  padding: 12px;
+  box-sizing: border-box;
   --color: var(--borderLighter);
   background-color: var(--bgPrimary);
   background-image: linear-gradient(0deg, transparent 24%, var(--color) 25%, var(--color) 26%, transparent 27%, transparent 74%, var(--color) 75%, var(--color) 76%, transparent 77%, transparent),
@@ -172,110 +152,23 @@ onUnmounted(() => {
   background-size: 55px 55px;
 }
 
-/* 核心布局：纯 CSS 瀑布流 */
-.waterfall-container {
-  column-count: 6;
-  /* 默认 6 列 */
-  column-gap: 12px;
-  /* 列间距 */
-}
-
-/* 每一项 */
-.waterfall-item {
-  break-inside: avoid;
-  /* 防止被切断 */
-  margin-bottom: 12px;
-  /* 上下间距 */
-  backface-visibility: hidden;
+.loading-placeholder {
+  padding: 16px;
 }
 
 /* 无限滚动哨兵 */
 .scroll-sentinel {
-  width: 100%;
-  height: 10px;
-}
-
-/* 卡片重置 */
-.photo-card {
-  border: none !important;
-  border-radius: 8px !important;
-  /* 稍微减小圆角，适合密集布局 */
-  overflow: hidden;
-  background-color: var(--el-bg-color);
-  transition: none;
-}
-
-.image-box {
-  width: 100%;
-  position: relative;
-  overflow: hidden;
-  background-color: #f5f7fa;
-}
-
-.real-image {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-/* 遮罩层 */
-.card-overlay {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  width: 100%;
-  padding: 6px 8px;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.7), transparent);
-  color: #fff;
-  font-size: 11px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.text-truncate {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.image-slot {
   display: flex;
-  justify-content: center;
   align-items: center;
-  width: 100%;
-  height: 100%;
-  min-height: 100px;
-  background: var(--el-fill-color-light);
+  justify-content: center;
+  height: 48px;
   color: var(--el-text-color-secondary);
   font-size: 20px;
 }
 
-/* 🟢 响应式断点：强制保底 3 列 🟢 */
-
-@media (max-width: 1400px) {
-  .waterfall-container {
-    column-count: 5;
-  }
-}
-
-@media (max-width: 1024px) {
-  .waterfall-container {
-    column-count: 4;
-  }
-}
-
-/* 768px 以下统一使用 3 列，无论多窄都是 3 列 */
 @media (max-width: 768px) {
-  .waterfall-container {
-    column-count: 3;
-    column-gap: 8px;
-
-  }
-
-  .waterfall-item {
-    margin-bottom: 8px;
-    /* 上下间距也调小 */
+  .photo-wall-wrapper {
+    padding: 6px;
   }
 }
 </style>

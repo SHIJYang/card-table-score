@@ -36,7 +36,7 @@
     "random": "Randomize",
     "regenerate": "Regenerate",
     "views": "Orthographic views",
-    "viewsHint": "TOP must be a true overhead view (roof/hood/trunk) · SIDE faces left",
+    "viewsHint": "Any orientation works — the car's heading is detected and auto-corrected",
     "sourceNote": "Visual-hull carving: intersect the four views per slice, then colour each voxel from its nearest visible face.",
     "viewTop": "TOP",
     "viewSide": "SIDE",
@@ -108,7 +108,10 @@
     "uploadReady": "Custom views are live — keep tuning the slices",
     "clearUploads": "Clear uploads",
     "uploadError": "Could not read that image. Try another file.",
-    "uploadTip": "Result looks like a box or shards? The TOP slot probably got a front view — upload a true overhead image."
+    "rotateLeft": "Rotate left 90°",
+    "rotateRight": "Rotate right 90°",
+    "mirror": "Flip horizontally",
+    "uploadTip": "Grey/gradient backgrounds and car direction are auto-detected. If the shape still looks wrong, fine-tune with ↺ ↻ ⇄; TOP must be a true overhead view."
   },
   "settings": {
     "title": "Settings",

@@ -29,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { TresCanvas } from '@tresjs/core'
 import PhysicsScene from '../../components/world/PhysicsScene.vue'
 import LevelGround from '../../components/world/LevelGround.vue'
@@ -48,6 +48,11 @@ const handleAttack = () => {
     playerRef.value.triggerAttack()
   }
 }
+
+// 全屏 3D 场景在挂载期间锁定页面滚动，离开时恢复，
+// 避免脏影响其它需要上下滑动的页面（如图片 / 生活页）。
+onMounted(() => document.body.classList.add('player-page-lock'))
+onBeforeUnmount(() => document.body.classList.remove('player-page-lock'))
 </script>
 
 <style scoped>
@@ -69,8 +74,13 @@ const handleAttack = () => {
 </style>
 
 <style>
-html,
-body {
+/*
+ * 玩家页是全屏 3D 场景，不需要页面滚动。
+ * 锁定范围由组件挂载时加在 body 上的 class 决定，
+ * 不再用全局 html/body { overflow: hidden } ——
+ * 那种写法会在路由预取加载本组件后污染全站，导致图片 / 生活页无法上下滑动。
+ */
+body.player-page-lock {
   margin: 0;
   padding: 0;
   width: 100%;

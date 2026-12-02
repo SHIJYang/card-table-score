@@ -596,9 +596,12 @@ html.dark .action-bar {
 }
 
 .image-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
+  --cols: 6;
+  --grid-gap: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: var(--grid-gap);
 }
 
 .image-card {
@@ -611,6 +614,8 @@ html.dark .action-bar {
 
 /* 馃殌 鍏抽敭锛氭祻瑙堝櫒鍘熺敓璺宠繃绐楀彛澶栧厓绱犵殑缁樼敾/Layout/Paint */
 .image-item {
+  /* 等宽卡片：按列数精确切分容器宽度，每行都填满且尺寸一致 */
+  flex: 0 0 calc((100% - (var(--cols) - 1) * var(--grid-gap)) / var(--cols));
   min-width: 0;
 }
 
@@ -699,11 +704,24 @@ html.dark .action-bar {
   margin-top: 2px;
 }
 
+/* === 响应式列数 === */
+@media (max-width: 1200px) {
+  .image-grid {
+    --cols: 5;
+  }
+}
+
+@media (max-width: 992px) {
+  .image-grid {
+    --cols: 4;
+  }
+}
+
 /* === 移动端特别适配 === */
 @media (max-width: 768px) {
   .image-grid {
-    grid-template-columns: repeat(3, 1fr);
-    gap: 2px;
+    --cols: 3;
+    --grid-gap: 2px;
   }
   .image-card {
     border-radius: 0;

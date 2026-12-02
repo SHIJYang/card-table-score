@@ -36,7 +36,7 @@
     "random": "随机生成",
     "regenerate": "重新生成",
     "views": "正交视图",
-    "viewsHint": "TOP 必须是正上方俯视（能看到车顶/引擎盖/后备箱）· SIDE 车头朝左",
+    "viewsHint": "四张图方向可任意摆放，算法会自动识别车头并校正",
     "sourceNote": "视觉外壳雕刻：逐层取四张视图的交集，再按最近的可见面取色。",
     "viewTop": "顶视图",
     "viewSide": "侧视图",
@@ -108,7 +108,10 @@
     "uploadReady": "自定义四视图已生效，可继续调整切片",
     "clearUploads": "清除上传",
     "uploadError": "图片读取失败，请换一张图片试试",
-    "uploadTip": "3D 结果像方柱或碎块？通常是 TOP 误传成了车头正面图。换一张真正的正上方俯视图即可。"
+    "rotateLeft": "向左旋转 90°",
+    "rotateRight": "向右旋转 90°",
+    "mirror": "水平翻转",
+    "uploadTip": "已自动识别灰底/渐变背景和车头方向；若造型仍不对，用视图下方的 ↺ ↻ ⇄ 微调方向，TOP 必须是真正俯视图。"
   },
   "settings": {
     "title": "设置",

@@ -49,17 +49,42 @@
             </div>
             <div class="ps-view-foot">
               <span class="ps-view-note">{{ card.note }}</span>
-              <label class="ps-upload-btn">
-                {{ card.custom ? t('pixelStack.replaceImage') : t('pixelStack.uploadImage') }}
-                <input
-                  type="file"
-                  class="ps-file"
-                  accept="image/png,image/jpeg,image/webp,image/gif"
-                  :data-slot="card.key"
-                  :aria-label="`${card.label} ${t('pixelStack.uploadImage')}`"
-                  @change="onFilePicked($event, card.key)"
-                />
-              </label>
+              <div class="ps-view-actions">
+                <template v-if="card.custom">
+                  <button
+                    type="button"
+                    class="ps-orient-btn"
+                    :title="t('pixelStack.rotateLeft')"
+                    :aria-label="t('pixelStack.rotateLeft')"
+                    @click="adjustView(card.key, 'left')"
+                  >↺</button>
+                  <button
+                    type="button"
+                    class="ps-orient-btn"
+                    :title="t('pixelStack.rotateRight')"
+                    :aria-label="t('pixelStack.rotateRight')"
+                    @click="adjustView(card.key, 'right')"
+                  >↻</button>
+                  <button
+                    type="button"
+                    class="ps-orient-btn"
+                    :title="t('pixelStack.mirror')"
+                    :aria-label="t('pixelStack.mirror')"
+                    @click="adjustView(card.key, 'flip')"
+                  >⇄</button>
+                </template>
+                <label class="ps-upload-btn">
+                  {{ card.custom ? t('pixelStack.replaceImage') : t('pixelStack.uploadImage') }}
+                  <input
+                    type="file"
+                    class="ps-file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    :data-slot="card.key"
+                    :aria-label="`${card.label} ${t('pixelStack.uploadImage')}`"
+                    @change="onFilePicked($event, card.key)"
+                  />
+                </label>
+              </div>
             </div>
           </figure>
         </div>
@@ -283,7 +308,12 @@ import { WeatherSystem } from './spritestack/environment'
 import { buildVolume } from './spritestack/voxel'
 import { DriveToy, ShatterToy } from './spritestack/toys'
 import { buildSpriteSheet, downloadCanvas } from './spritestack/export'
-import { buildViewsFromSources, extractViewSource, loadImageFile } from './spritestack/upload'
+import {
+  buildViewsFromSources,
+  detectOrientations,
+  extractViewSource,
+  loadImageFile,
+} from './spritestack/upload'
 
 const { t } = useI18n()
 
@@ -368,6 +398,12 @@ function setViewRef(key, el) {
 
 const SLOTS = ['top', 'side', 'front', 'back']
 const uploaded = shallowReactive({ top: null, side: null, front: null, back: null })
+const adjustments = shallowReactive({
+  top: { rotation: 0, flipX: false },
+  side: { rotation: 0, flipX: false },
+  front: { rotation: 0, flipX: false },
+  back: { rotation: 0, flipX: false },
+})
 const uploadError = ref('')
 const customReady = computed(() => SLOTS.every((key) => !!uploaded[key]))
 const uploadedCount = computed(() => SLOTS.filter((key) => !!uploaded[key]).length)
@@ -392,7 +428,10 @@ const viewCards = computed(() => {
 })
 
 function clearUploadedSources() {
-  for (const key of SLOTS) uploaded[key] = null
+  for (const key of SLOTS) {
+    uploaded[key] = null
+    adjustments[key] = { rotation: 0, flipX: false }
+  }
   uploadError.value = ''
 }
 
@@ -449,17 +488,24 @@ function onFilePicked(e, key) {
 async function handleUpload(key, file) {
   try {
     const img = await loadImageFile(file)
+    // 保存原图方向；四张齐备后统一推断方向，再由 buildViewsFromSources 应用修正。
     const source = extractViewSource(img)
+    const wasReady = customReady.value
     uploaded[key] = source
     uploadError.value = ''
-    if (customReady.value) applyCustom()
+    // 只在「刚集齐四张」时自动推断方向，避免覆盖用户手动微调。
+    if (customReady.value) applyCustom(!wasReady)
   } catch (err) {
     uploadError.value = t('pixelStack.uploadError')
   }
 }
 
-function applyCustom() {
-  const views = buildViewsFromSources(uploaded)
+function applyCustom(detect = false) {
+  if (detect) {
+    const suggested = detectOrientations(uploaded)
+    for (const key of SLOTS) adjustments[key] = { ...suggested[key] }
+  }
+  const views = buildViewsFromSources(uploaded, { adjustments })
   if (!views) return
   baseViews = views
   nativeH.value = views.H
@@ -467,6 +513,15 @@ function applyCustom() {
   ui.round = false
   modelKey.value = 'custom'
   recarve()
+}
+
+function adjustView(key, action) {
+  const next = { ...adjustments[key] }
+  if (action === 'left') next.rotation = ((next.rotation - 90) % 360 + 360) % 360
+  else if (action === 'right') next.rotation = (next.rotation + 90) % 360
+  else next.flipX = !next.flipX
+  adjustments[key] = next
+  if (customReady.value) applyCustom()
 }
 
 function clearUploads() {
@@ -962,6 +1017,36 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 6px;
   min-height: 18px;
+}
+
+.ps-view-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ps-orient-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 3px;
+  border: 1px solid color-mix(in srgb, var(--text-color) 16%, transparent);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--textSecondary-color);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, background 0.2s;
+}
+
+.ps-orient-btn:hover {
+  color: var(--primary-color);
+  border-color: color-mix(in srgb, var(--primary-color) 48%, transparent);
+  background: color-mix(in srgb, var(--primary-color) 7%, transparent);
 }
 
 .ps-upload-btn {

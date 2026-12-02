@@ -61,6 +61,7 @@ declare module 'vue' {
     GestureRadio: typeof import('./src/components/GestureRadio.vue')['default']
     GsapCardNav: typeof import('./src/components/gsap/CardNav.vue')['default']
     GsapFuzzyText: typeof import('./src/components/gsap/FuzzyText.vue')['default']
+    MasonryMasonry: typeof import('./src/components/masonry/Masonry.vue')['default']
     MatrixBackground: typeof import('./src/components/MatrixBackground.vue')['default']
     PicImage: typeof import('./src/components/PicImage.vue')['default']
     PlayAttackButton: typeof import('./src/components/play/AttackButton.vue')['default']

@@ -7,26 +7,26 @@ const routes = [
         name: 'Home',
         component: Home
     },
-    {
-        path: '/snake',
-        name: 'Snake',
-        component: () => import('../views/games/SnakeGame.vue')
-    },
+    // {
+    //     path: '/snake',
+    //     name: 'Snake',
+    //     component: () => import('../views/games/SnakeGame.vue')
+    // },
     {
         path: '/gomoku',
         name: 'Gomoku',
         component: () => import('../views/games/GomokuGame.vue')
     },
-    {
-        path: '/go',
-        name: 'Go',
-        component: () => import('../views/games/PunigoGame.vue')
-    },
-    {
-        path: '/shop',
-        name: 'Shop',
-        component: () => import('../views/games/ShopGame.vue')
-    },
+    // {
+    //     path: '/go',
+    //     name: 'Go',
+    //     component: () => import('../views/games/PunigoGame.vue')
+    // },
+    // {
+    //     path: '/shop',
+    //     name: 'Shop',
+    //     component: () => import('../views/games/ShopGame.vue')
+    // },
     {
         path: '/2048',
         name: 'Game2048',
@@ -42,31 +42,31 @@ const routes = [
         name: 'Score',
         component: () => import('../views/games/ScoreSystem.vue')
     },
-    {
-        path: '/try',
-        name: 'Try',
-        component: () => import('../views/games/Try.vue')
-    },
+    // {
+    //     path: '/try',
+    //     name: 'Try',
+    //     component: () => import('../views/games/Try.vue')
+    // },
     {
         path: '/live',
         name: 'Love',
         component: () => import('../views/love/Live.vue')
     },
-    {
-        path: '/people',
-        name: 'People',
-        component: () => import('../views/our/People.vue')
-    },
+    // {
+    //     path: '/people',
+    //     name: 'People',
+    //     component: () => import('../views/our/People.vue')
+    // },
     {
         path: '/dog',
         name: 'Dog',
         component: () => import('../views/our/Dog.vue')
     },
-    {
-        path: '/player',
-        name: 'Player',
-        component: () => import('../views/our/Player.vue')
-    },
+    // {
+    //     path: '/player',
+    //     name: 'Player',
+    //     component: () => import('../views/our/Player.vue')
+    // },
     {
         path: '/music',
         name: 'Music',
@@ -77,11 +77,11 @@ const routes = [
         name: 'Trees',
         component: () => import('../views/our/Trees.vue')
     },
-    {
-        path: '/spindou',
-        name: 'Spindou',
-        component: () => import('../views/our/Spindou.vue')
-    },
+    // {
+    //     path: '/spindou',
+    //     name: 'Spindou',
+    //     component: () => import('../views/our/Spindou.vue')
+    // },
     {
         path: '/sets/picture',
         name: 'Picture',
@@ -92,21 +92,21 @@ const routes = [
         name: 'Habits',
         component: () => import('../views/sets/Habits.vue')
     },
-    {
-        path: '/garden',
-        name: 'Garden',
-        component: () => import('../views/our/Garden.vue')
-    },
+    // {
+    //     path: '/garden',
+    //     name: 'Garden',
+    //     component: () => import('../views/our/Garden.vue')
+    // },
     {
         path: '/coaster',
         name: 'Coaster',
         component: () => import('../views/games/DoodleCoaster.vue')
     },
-    {
-        path: '/vrview',
-        name: 'VrView',
-        component: () => import('../views/our/VrView.vue')
-    },
+    // {
+    //     path: '/vrview',
+    //     name: 'VrView',
+    //     component: () => import('../views/our/VrView.vue')
+    // },
     {
         path: '/pixel-stack',
         name: 'PixelStack',
