@@ -9,6 +9,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
 import { getMikutapCore, getAreaIndex, getAreaConfig } from '@/utils/mikutap/index.js'
+import { getEffect } from '@/utils/visual/effectRegistry.js'
 import { getAudioEngine } from '@/utils/audio/audioEngine.js'
 
 // 画布引用
@@ -335,11 +336,11 @@ function trigger(areaIndex, x, y) {
 }
 
 /**
- * 执行视觉效果（动态导入）
+ * 执行视觉效果
+ * 效果注册表已由 mikutap/index.js 静态引入，这里同步取用即可，
+ * 避免「动态 + 静态同时引用同一模块」导致的拆包告警与额外开销。
  */
-async function executeVisualEffect(effectName, color) {
-  // 动态导入效果注册表
-  const { getEffect } = await import('@/utils/visual/effectRegistry.js')
+function executeVisualEffect(effectName, color) {
   const effectFn = getEffect(effectName)
   
   if (!effectFn) {

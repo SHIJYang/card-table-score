@@ -3,13 +3,9 @@ import { createI18n } from 'vue-i18n'
 import zhCN from '@/locales/zh-CN.json'
 import enUS from '@/locales/en-US.json'
 
-// 兼容性修复：为vue-i18n提供currentInstance
-import * as VueRuntimeCore from '@vue/runtime-core'
-if (!globalThis.Vue) {
-  globalThis.Vue = {}
-}
-// 将currentInstance从@vue/runtime-core重新暴露给vue-i18n使用
-globalThis.Vue.currentInstance = VueRuntimeCore.currentInstance
+// 说明：vue-i18n v11 在 composition 模式（legacy: false）下不再读取
+// globalThis.Vue.currentInstance。旧代码从 @vue/runtime-core 里取这个内部变量，
+// 但该模块从未导出过它，打包器会报 IMPORT_IS_UNDEFINED，故删除。
 
 // 语言包
 const messages = {

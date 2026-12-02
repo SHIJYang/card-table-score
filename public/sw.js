@@ -1,50 +1,42 @@
 // public/sw.js
-const CACHE_NAME = 'mediapipe-hand-v1'
-const MEDIAPIPE_URLS = [
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm/',
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'
-]
+// 只为 MediaPipe 的 wasm / 模型做本地缓存。
+// 资源和模型现在是自托管的（public/mediapipe），不再走 CDN，
+// 所以匹配规则改为同源 /mediapipe/ 路径，并升级缓存名让旧缓存失效。
 
-// 缓存所有 MediaPipe 相关资源（包括子资源）
-self.addEventListener('install', (event) => {
+const CACHE_NAME = 'mediapipe-hand-v2'
+const MEDIAPIPE_PREFIX = '/mediapipe/'
+
+self.addEventListener('install', () => {
   self.skipWaiting()
 })
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
-            return caches.delete(cacheName)
-          }
-        })
-      )
-    })
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
   )
 })
 
 self.addEventListener('fetch', (event) => {
-  const url = event.request.url
+  if (event.request.method !== 'GET') return
+  const url = new URL(event.request.url)
+  // 只接管同源的 MediaPipe 资源（wasm / js glue / .task 模型）
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(MEDIAPIPE_PREFIX)) return
 
-  // 只缓存 MediaPipe 相关请求
-  if (
-    MEDIAPIPE_URLS.some((prefix) => url.startsWith(prefix)) &&
-    event.request.destination === 'script' || 
-    event.request.destination === 'wasm' ||
-    url.endsWith('.task')
-  ) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) => {
-        return cache.match(event.request).then((cached) => {
-          return cached || fetch(event.request).then((response) => {
-            if (response && response.status === 200) {
+  event.respondWith(
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(event.request).then(
+        (cached) =>
+          cached ||
+          fetch(event.request).then((response) => {
+            if (response && response.status === 200 && response.type === 'basic') {
               cache.put(event.request, response.clone())
             }
             return response
           })
-        })
-      })
+      )
     )
-  }
+  )
 })
