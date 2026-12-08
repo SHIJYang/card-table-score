@@ -28,7 +28,8 @@
     "garden": "花园",
     "coaster": "涂鸦过山车",
     "vrview":"vr家",
-    "pixelStack": "像素堆叠"
+    "pixelStack": "像素堆叠",
+    "jellyHarbor": "果冻港湾"
   },
   "pixelStack": {
     "title": "3D 像素模型生成器",

@@ -28,7 +28,8 @@
     "garden": "garden",
     "coaster": "Doodle Coaster",
     "vrview":"vr home",
-    "pixelStack": "Pixel Stack"
+    "pixelStack": "Pixel Stack",
+    "jellyHarbor": "Jelly Harbor"
   },
   "pixelStack": {
     "title": "3D Pixel Model Generator",

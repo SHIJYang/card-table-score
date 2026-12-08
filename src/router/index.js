@@ -112,6 +112,11 @@ const routes = [
         name: 'PixelStack',
         component: () => import('../views/games/PixelStack.vue')
     },
+    {
+        path: '/harbor',
+        name: 'JellyHarbor',
+        component: () => import('../views/our/JellyHarbor.vue')
+    },
     // 旧路径兼容重定向
     { path: '/img', redirect: '/sets/picture' },
 ]
