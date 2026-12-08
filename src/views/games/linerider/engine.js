@@ -7,7 +7,8 @@
  *    雪橇只碰撞黑面（法线所在的一侧），从彩色面穿过去不受影响。
  *  - 车体是一个由 4 个质点 + 5 根刚性约束组成的刚体，
  *    前后两个雪橇接触点分别碰撞，转弯 / 空翻是碰撞的自然结果。
- *  - 加速线（红）沿切线加速；风景线（绿）/ 明信片（蓝）不参与碰撞。
+ *  - 三种线型（与官网一致）：普通线（蓝，可碰撞）、加速线（红，可碰撞且沿切线加速）、
+ *    风景线（绿，纯装饰不参与碰撞）。
  */
 
 export const WORLD = { x: 0, y: 0, w: 5600, h: 3600 }
@@ -15,9 +16,9 @@ export const WORLD = { x: 0, y: 0, w: 5600, h: 3600 }
 export const LINE_TYPES = {
   standard: {
     key: 'standard',
-    label: '标准',
-    en: 'STANDARD',
-    color: '#15171c',
+    label: '普通',
+    en: 'NORMAL',
+    color: '#3995fd', // 官网普通线 = Blue [57,149,253]
     width: 3.4,
     collide: true,
   },
@@ -25,7 +26,7 @@ export const LINE_TYPES = {
     key: 'accelerate',
     label: '加速',
     en: 'ACCELERATION',
-    color: '#fd4f38',
+    color: '#fd4f38', // 官网加速线 = Red [253,79,56]
     width: 3.4,
     collide: true,
     accel: 2900,
@@ -34,15 +35,7 @@ export const LINE_TYPES = {
     key: 'scenery',
     label: '风景',
     en: 'SCENERY',
-    color: '#06a725',
-    width: 2.6,
-    collide: false,
-  },
-  postcard: {
-    key: 'postcard',
-    label: '明信片',
-    en: 'POSTCARD',
-    color: '#3995fd',
+    color: '#06a725', // 官网风景线 = Green [6,167,37]
     width: 2.6,
     collide: false,
   },
@@ -278,12 +271,17 @@ export class LineRiderGame {
   }
 
   loadStrokes(strokes) {
-    this.strokes = (strokes || []).map((s) => ({
-      id: uid++,
-      type: LINE_TYPES[s.type] ? s.type : 'standard',
-      width: s.width || 3.4,
-      pts: s.pts.map((p) => ({ x: p.x, y: p.y })),
-    }))
+    // 兼容旧存档：明信片线（已移除）映射为风景线，标准线沿用为普通线
+    const remap = { postcard: 'scenery', standard: 'standard' }
+    this.strokes = (strokes || []).map((s) => {
+      const type = remap[s.type] || s.type
+      return {
+        id: uid++,
+        type: LINE_TYPES[type] ? type : 'standard',
+        width: s.width || 3.4,
+        pts: s.pts.map((p) => ({ x: p.x, y: p.y })),
+      }
+    })
     this._invalidate()
     this.undoStack.length = 0
     this.redoStack.length = 0

@@ -3,7 +3,7 @@
  */
 import { LINE_TYPES, WORLD } from './engine.js'
 
-const ORDER = ['scenery', 'postcard', 'standard', 'accelerate']
+const ORDER = ['scenery', 'standard', 'accelerate']
 
 /** 雪橇踏板上某 x 对应的 y */
 function deckY(tail, nose, x) {

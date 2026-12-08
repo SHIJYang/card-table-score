@@ -149,8 +149,8 @@ export function buildDemoTrack() {
   cloud(3180, 520, 200, 14)
   cloud(4660, 566, 180, 12)
 
-  // 明信片（蓝，不碰撞）：一阵风
-  push(track, [pt(1690, 392), pt(1760, 368), pt(1830, 396), pt(1900, 366), pt(1960, 390)], 'postcard', 2.2)
+  // 风景线（绿，不碰撞）：一阵风
+  push(track, [pt(1690, 392), pt(1760, 368), pt(1830, 396), pt(1900, 366), pt(1960, 390)], 'scenery', 2.2)
 
   return track
 }
