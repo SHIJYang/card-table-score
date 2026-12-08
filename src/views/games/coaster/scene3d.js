@@ -64,7 +64,7 @@ const RADIAL_BLUR = {
 }
 
 /** 地面贴图的染色：贴图本身偏土黄，乘一个浅绿把它往草地拉（越接近白越原色） */
-const GROUND_TINT = 0xb2d894
+const GROUND_TINT = 0x87b96f
 
 /**
  * 地面贴图（可平铺的草地/泥土表面图）。每个槽位会按顺序试几个文件名，
@@ -72,13 +72,11 @@ const GROUND_TINT = 0xb2d894
  * 一张图铺 12 米（见 build() 里地面 UV 的除数）。
  */
 const GROUND_TEX = {
-  map: ['/textures/grass_ground_diff_2k.jpg', '/textures/ground_grass_diff_2k.jpg'],
-  normal: ['/textures/grass_ground_nor_gl_2k.jpg', '/textures/ground_grass_nor_gl_2k.jpg'],
+  map: ['/textures/leafy_grass_diff_2k.jpg', '/textures/grass_ground_diff_2k.jpg'],
+  normal: ['/textures/leafy_grass_nor_gl_1k.jpg', '/textures/grass_ground_nor_gl_2k.jpg'],
   rough: [
-    '/textures/grass_ground_rough_2k.jpg',
+    '/textures/leafy_grass_arm_1k.jpg',
     '/textures/grass_ground_arm_2k.jpg',
-    '/textures/ground_grass_rough_2k.jpg',
-    '/textures/ground_grass_arm_2k.jpg',
   ],
 }
 
@@ -374,6 +372,12 @@ export class Scene3D {
     const wNor = setupTex('/textures/wooden_floor_02_nor_gl_2k.jpg', false, 1, 1)
     const wArm = setupTex('/textures/wooden_floor_02_arm_2k.jpg', false, 1, 1)
 
+    // 5. 树叶卡片（Poly Haven CC0）：照片级枝叶 + 单独 alpha，替代低模三角树冠
+    const firDiff = setupTex('/models/fir_twig_diff.jpg', true)
+    const firAlpha = setupTex('/models/fir_twig_alpha.jpg', false)
+    const broadDiff = setupTex('/models/broadleaf_diff.jpg', true)
+    const broadAlpha = setupTex('/models/broadleaf_alpha.jpg', false)
+
     this.mats = {
       // 草地：顶点色（见 build 里按世界坐标铺的绿色起伏）
       ground: new THREE.MeshStandardMaterial({
@@ -398,6 +402,15 @@ export class Scene3D {
       concrete: new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.95, metalness: 0.0 }),
       treeTrunk: new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.95 }),
       foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }),
+      // alphaTest 而不是 transparent：排序稳定，也不会把后面的树洗白
+      firFoliage: new THREE.MeshStandardMaterial({
+        map: firDiff, alphaMap: firAlpha, alphaTest: 0.42,
+        roughness: 0.9, metalness: 0, side: THREE.DoubleSide,
+      }),
+      broadFoliage: new THREE.MeshStandardMaterial({
+        map: broadDiff, alphaMap: broadAlpha, alphaTest: 0.45,
+        roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
+      }),
       decor: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
       // 远山用不受光照影响的材质：要不然每片山体法线不同，会出现一条条竖着的折面
       mountain: new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }),
@@ -528,8 +541,9 @@ export class Scene3D {
         const c = [x + gs, 0, z + gs]
         const d = [x + gs, 0, z]
         const uvs = [
-          [x / 12, z / 12], [x / 12, (z + gs) / 12],
-          [(x + gs) / 12, (z + gs) / 12], [(x + gs) / 12, z / 12],
+          // 6 米一循环：2K 贴图的草叶细节在这个尺度下不会糊成一片
+          [x / 6, z / 6], [x / 6, (z + gs) / 6],
+          [(x + gs) / 6, (z + gs) / 6], [(x + gs) / 6, z / 6],
         ]
         ground.tri(a, b, c, [gcol[k], gcol[k + GN + 1], gcol[k + GN + 2]], up, [uvs[0], uvs[1], uvs[2]])
         ground.tri(a, c, d, [gcol[k], gcol[k + GN + 2], gcol[k + 1]], up, [uvs[0], uvs[2], uvs[3]])
@@ -572,8 +586,8 @@ export class Scene3D {
 
     /* ---------- 树 ---------- */
     const trunkB = new Builder()
-    const foliageB = new Builder()
     const decorB = new Builder()
+    const treeSpots = []
     const near = (x, z) => {
       for (let i = 0; i < n; i += 4) {
         const p = P[i]
@@ -589,30 +603,11 @@ export class Scene3D {
       const z = cz + Math.sin(ang) * rr
       if (near(x, z)) continue
       placed++
-      const h = 4.5 + Math.random() * 5.5
-      const r = 1.4 + Math.random() * 1.5
-      const col = hex(['#39713a', '#4b8b42', '#5c9a4a', '#2f6b3c'][Math.floor(Math.random() * 4)])
-      const j = 0.9 + Math.random() * 0.2
-      const fc = [col[0] * j, col[1] * j, col[2] * j]
+      const h = 6 + Math.random() * 6
+      const r = 2 + Math.random() * 1.6
       const trunkH = 0.9 + h * 0.12
       trunkB.box([x, trunkH / 2, z], [0.2, 0, 0], [0, trunkH / 2, 0], [0, 0, 0.2], null, 1)
-
-      // 多层树冠：一层尖塔看起来像三角形纸片，三层的轮廓更像针叶树
-      const tiers = 3
-      const S = 8
-      for (let t = 0; t < tiers; t++) {
-        const y0 = trunkH * 0.55 + t * h * 0.27
-        const rr2 = r * (1 - t * 0.24)
-        const tip = [x, y0 + h * 0.5, z]
-        for (let k = 0; k < S; k++) {
-          const a1 = (k / S) * Math.PI * 2
-          const a2 = ((k + 1) / S) * Math.PI * 2
-          const p1 = [x + Math.cos(a1) * rr2, y0, z + Math.sin(a1) * rr2]
-          const p2 = [x + Math.cos(a2) * rr2, y0, z + Math.sin(a2) * rr2]
-          const shade = (k + t) % 2 ? fc : mul(fc, 0.86)
-          foliageB.tri(p1, tip, p2, shade, null, [[0, 0], [0.5, 1], [1, 0]])
-        }
-      }
+      treeSpots.push({ x, z, h, r, trunkH, broad: Math.random() < 0.5, rot: Math.random() * Math.PI })
     }
 
     // 轨道旁散落石块与野花：都是合并进同一批 mesh 的小面片，不增加 draw call
@@ -624,12 +619,12 @@ export class Scene3D {
       const x = p[0] + Math.cos(a) * d
       const z = p[2] + Math.sin(a) * d
       if (Math.random() < 0.24) {
-        const s = 0.18 + Math.random() * 0.42
-        const rock = hex(['#8d8982', '#a7a29a', '#6f716c'][Math.floor(Math.random() * 3)])
+        const s = 0.07 + Math.random() * 0.16
+        const rock = hex(['#6d6459', '#7a6f61', '#5b554c'][Math.floor(Math.random() * 3)])
         decorB.box([x, s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
       } else {
         const c = hex(flowerCols[Math.floor(Math.random() * flowerCols.length)])
-        const s = 0.12 + Math.random() * 0.12
+        const s = 0.04 + Math.random() * 0.05
         decorB.quad(
           [x - s, 0.07, z], [x + s, 0.07, z],
           [x + s, 0.07, z + s], [x - s, 0.07, z + s],
@@ -644,11 +639,40 @@ export class Scene3D {
     scene.add(trunkMesh)
     this.groups.trunks = trunkMesh
 
-    const foliageMesh = new THREE.Mesh(foliageB.geometry(), this.mats.foliage)
-    foliageMesh.castShadow = true
-    foliageMesh.frustumCulled = false
-    scene.add(foliageMesh)
-    this.groups.foliage = foliageMesh
+    /* ---------- 树叶：照片 alpha 卡片，每棵树两片交叉，合计 2 个 draw call ---------- */
+    const makeCards = (spots, mat, key, crop) => {
+      if (!spots.length) return
+      const geo = new THREE.PlaneGeometry(1, 1)
+      const uv = geo.attributes.uv
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(
+          i,
+          crop[0] + uv.getX(i) * (crop[1] - crop[0]),
+          crop[2] + uv.getY(i) * (crop[3] - crop[2])
+        )
+      }
+      const mesh = new THREE.InstancedMesh(geo, mat, spots.length * 5)
+      const dummy = new THREE.Object3D()
+      let k = 0
+      for (const t of spots) {
+        const w = t.r * (t.broad ? 2.7 : 3.2)
+        const hh = t.h * (t.broad ? 1.15 : 1.45)
+        for (let c = 0; c < 5; c++) {
+          dummy.position.set(t.x, t.trunkH + hh * 0.42, t.z)
+          dummy.rotation.set(0, t.rot + c * Math.PI / 5, 0)
+          dummy.scale.set(w, hh, 1)
+          dummy.updateMatrix()
+          mesh.setMatrixAt(k++, dummy.matrix)
+        }
+      }
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.frustumCulled = false
+      scene.add(mesh)
+      this.groups[key] = mesh
+    }
+    // 针叶图集边缘有树干与杂色，裁掉；阔叶图集整张都是叶片，全用
+    makeCards(treeSpots.filter((t) => !t.broad), this.mats.firFoliage, 'firFoliage', [0.18, 0.98, 0.22, 0.95])
+    makeCards(treeSpots.filter((t) => t.broad), this.mats.broadFoliage, 'broadFoliage', [0, 1, 0, 1])
 
     const decorMesh = new THREE.Mesh(decorB.geometry(), this.mats.decor)
     decorMesh.frustumCulled = false
