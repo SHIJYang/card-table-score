@@ -51,18 +51,19 @@ export class Renderer {
   }
 
   _makeGrid() {
+    // tile 用整数「设备像素」：配合 draw() 里对齐到整数像素的偏移，
+    // 避免 pattern 被亚像素重采样（那会让网格点在相机移动时闪烁）。
+    const tile = Math.max(8, Math.round(28 * this.dpr))
     const c = document.createElement('canvas')
-    const size = 28 * this.dpr
-    c.width = size
-    c.height = size
+    c.width = tile
+    c.height = tile
     const g = c.getContext('2d')
-    g.fillStyle = 'rgba(23,26,32,0.16)'
-    const r = 1.15 * this.dpr
+    g.fillStyle = 'rgba(23,26,32,0.15)'
     g.beginPath()
-    g.arc(size / 2, size / 2, r, 0, Math.PI * 2)
+    g.arc(tile / 2, tile / 2, Math.max(1, 1.15 * this.dpr), 0, Math.PI * 2)
     g.fill()
     this.gridPattern = this.ctx.createPattern(c, 'repeat')
-    this.gridSize = 28
+    this.gridTile = tile
   }
 
   draw(game, extra = {}) {
@@ -76,15 +77,26 @@ export class Renderer {
     ctx.fillRect(0, 0, w, h)
 
     // ---- 点阵网格（屏幕空间，随相机平移）
+    // 在设备像素坐标系里画，并把偏移取整：pattern 只落在整数像素上，
+    // 相机平滑跟随时点阵跟着整数像素走，不会因亚像素采样而闪烁。
     if (game.showGrid) {
       if (!this.gridPattern) this._makeGrid()
-      const size = this.gridSize
-      const ox = ((-cam.x * cam.zoom) % size + size) % size
-      const oy = ((-cam.y * cam.zoom) % size + size) % size
+      const dpr = this.dpr
+      const tile = this.gridTile
+      const W = this.canvas.width
+      const H = this.canvas.height
+      // 世界原点在屏幕上的设备像素位置
+      const px = W / 2 - cam.x * cam.zoom * dpr
+      const py = H / 2 - cam.y * cam.zoom * dpr
+      // pattern 原点取整到整数设备像素，并回退一个 tile 保证覆盖左上角
+      const mod = (v) => ((v % tile) + tile) % tile
+      const tx = mod(Math.round(px - tile / 2)) - tile
+      const ty = mod(Math.round(py - tile / 2)) - tile
       ctx.save()
-      ctx.translate(ox - size / 2 + w / 2, oy - size / 2 + h / 2)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.translate(tx, ty)
       ctx.fillStyle = this.gridPattern
-      ctx.fillRect(-size, -size, w + size * 2, h + size * 2)
+      ctx.fillRect(0, 0, W + tile * 2, H + tile * 2)
       ctx.restore()
     }
 

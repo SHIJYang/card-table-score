@@ -51,7 +51,7 @@
             <path d="M4 7h6l2 2h8v10H4z" />
           </svg>
         </button>
-        <button class="ibtn danger m-hide" title="清空画布" @click="askClear">
+        <button class="ibtn danger" title="清空画布" @click="askClear">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
           </svg>
