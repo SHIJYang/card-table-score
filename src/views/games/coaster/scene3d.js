@@ -72,12 +72,9 @@ const GROUND_TINT = 0x87b96f
  * 一张图铺 12 米（见 build() 里地面 UV 的除数）。
  */
 const GROUND_TEX = {
-  map: ['/textures/leafy_grass_diff_2k.jpg', '/textures/grass_ground_diff_2k.jpg'],
-  normal: ['/textures/leafy_grass_nor_gl_1k.jpg', '/textures/grass_ground_nor_gl_2k.jpg'],
-  rough: [
-    '/textures/leafy_grass_arm_1k.jpg',
-    '/textures/grass_ground_arm_2k.jpg',
-  ],
+  map: ['/textures/leafy_grass_diff_2k.jpg'],
+  normal: ['/textures/leafy_grass_nor_gl_1k.jpg'],
+  rough: ['/textures/leafy_grass_arm_1k.jpg'],
 }
 
 /**
