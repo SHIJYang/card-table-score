@@ -4,6 +4,10 @@
  */
 import * as THREE from 'three'
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { sample, zAt } from './geometry'
 
 /* ---------- 向量小工具 ---------- */
@@ -27,6 +31,37 @@ const hex = (h) => {
 
 const FOG = 0xdde9f1
 const SUN = norm([-0.45, 0.78, 0.42])
+
+/** 径向模糊：从画面中心向外拉丝，模拟高速时的周边视觉 */
+const RADIAL_BLUR = {
+  uniforms: {
+    tDiffuse: { value: null },
+    amount: { value: 0 },
+    center: { value: new THREE.Vector2(0.5, 0.5) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float amount;
+    uniform vec2 center;
+    varying vec2 vUv;
+    void main() {
+      vec2 dir = (vUv - center) * amount;
+      vec4 sum = texture2D(tDiffuse, vUv);
+      for (int i = 1; i < 8; i++) {
+        float t = float(i) / 7.0;
+        sum += texture2D(tDiffuse, vUv - dir * t);
+      }
+      gl_FragColor = sum / 8.0;
+    }
+  `,
+}
 
 /** 地面贴图的染色：贴图本身偏土黄，乘一个浅绿把它往草地拉（越接近白越原色） */
 const GROUND_TINT = 0xb2d894
@@ -211,6 +246,21 @@ export class Scene3D {
     this.scene.background = makeSkyTexture()
     this.scene.fog = new THREE.FogExp2(FOG, 0.0015)
     this.camera = new THREE.PerspectiveCamera(68, 1, 0.1, 4000)
+    // 第一人称座舱挂在相机上：安全压杆和手会永远跟着视线走，
+    // 比把车模摆在轨道上再让镜头钻进去更稳，也不会被转弯甩出画面。
+    this.cockpit = new THREE.Group()
+    this.camera.add(this.cockpit)
+    this.scene.add(this.camera)
+    this.buildCockpit()
+
+    // 后处理链：只在速度快时提高 amount，静止时等于原图
+    this.composer = new EffectComposer(this.renderer)
+    this.composer.addPass(new RenderPass(this.scene, this.camera))
+    this.blurPass = new ShaderPass(RADIAL_BLUR)
+    this.composer.addPass(this.blurPass)
+    // 后处理最后一步才做色调映射 / sRGB 转换，否则 HDR 天空会直接过曝成白
+    this.composer.addPass(new OutputPass())
+    this.roll = 0
 
     // 光照：半球光弱化，太阳光强化并投射阴影
     const hemi = new THREE.HemisphereLight(0xdff1ff, 0x6a9a55, 0.9)
@@ -237,9 +287,53 @@ export class Scene3D {
     return true
   }
 
+  /** 座舱：安全压杆 + 卡扣 + 两只握着压杆的手（相机局部坐标，单位米） */
+  buildCockpit() {
+    const g = this.cockpit
+    const barMat = new THREE.MeshStandardMaterial({ color: 0x27343f, metalness: 0.78, roughness: 0.28 })
+    const gripMat = new THREE.MeshStandardMaterial({ color: 0x24292f, roughness: 0.9 })
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xdcae83, roughness: 0.82 })
+    const buckleMat = new THREE.MeshStandardMaterial({ color: 0xd6342c, metalness: 0.45, roughness: 0.32 })
+    this.cockpitMats = [barMat, gripMat, skinMat, buckleMat]
+
+    const tube = (r, len, mat, pos, rot) => {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 12), mat)
+      m.position.set(pos[0], pos[1], pos[2])
+      if (rot) m.rotation.set(rot[0], rot[1], rot[2])
+      g.add(m)
+      return m
+    }
+    // 横杆在画面下缘，正好是真实过山车压杆入镜的位置
+    tube(0.032, 1.12, barMat, [0, -0.47, -0.75], [0, 0, Math.PI / 2])
+    tube(0.028, 0.62, barMat, [-0.55, -0.41, -0.5], [Math.PI / 2, 0, 0])
+    tube(0.028, 0.62, barMat, [0.55, -0.41, -0.5], [Math.PI / 2, 0, 0])
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.06), buckleMat)
+    buckle.position.set(0, -0.5, -0.78)
+    g.add(buckle)
+
+    for (const sx of [-0.42, 0.42]) {
+      const palm = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), skinMat)
+      palm.scale.set(1.05, 0.72, 1.3)
+      palm.position.set(sx, -0.45, -0.79)
+      g.add(palm)
+      for (let k = 0; k < 3; k++) {
+        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.052, 3, 6), skinMat)
+        finger.position.set(sx + (k - 1) * 0.038, -0.5, -0.84)
+        finger.rotation.x = Math.PI / 2.7
+        g.add(finger)
+      }
+      // 袖口只露一点点，别让深色多边形盖住手
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.058, 0.075, 12), gripMat)
+      cuff.position.set(sx, -0.44, -0.67)
+      cuff.rotation.x = Math.PI / 2.7
+      g.add(cuff)
+    }
+  }
+
   resize(w, h) {
     if (!this.ready || !w || !h) return
     this.renderer.setSize(w, h, false)
+    this.composer?.setSize(w, h)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
   }
@@ -288,18 +382,23 @@ export class Scene3D {
       }),
       rail: new THREE.MeshStandardMaterial({
         map: rDiff, normalMap: rNor, roughnessMap: rArm, metalnessMap: rArm,
-        color: 0xd6342c,
-        roughness: 1.0, metalness: 1.0,
+        color: 0xc9402f,
+        roughness: 0.62, metalness: 0.9,
+      }),
+      // 轨头顶面用亮钢，和红色轨腰分开才有真实钢轨的层次
+      railHead: new THREE.MeshStandardMaterial({
+        color: 0xdde5ec, metalness: 0.95, roughness: 0.2, envMapIntensity: 1.1,
       }),
       spine: new THREE.MeshStandardMaterial({ color: 0x9e2620, roughness: 0.5, metalness: 0.6 }),
       tie: new THREE.MeshStandardMaterial({
-        map: wDiff, normalMap: wNor, roughnessMap: wArm, metalnessMap: wArm,
-        roughness: 1.0, metalness: 1.0,
+        map: wDiff, normalMap: wNor, roughnessMap: wArm,
+        roughness: 0.9, metalness: 0.0,
       }),
       steel: new THREE.MeshStandardMaterial({ color: 0xb3bdc7, roughness: 0.4, metalness: 0.92 }),
       concrete: new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.95, metalness: 0.0 }),
       treeTrunk: new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.95 }),
       foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }),
+      decor: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
       // 远山用不受光照影响的材质：要不然每片山体法线不同，会出现一条条竖着的折面
       mountain: new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }),
       path: new THREE.MeshStandardMaterial({
@@ -474,6 +573,7 @@ export class Scene3D {
     /* ---------- 树 ---------- */
     const trunkB = new Builder()
     const foliageB = new Builder()
+    const decorB = new Builder()
     const near = (x, z) => {
       for (let i = 0; i < n; i += 4) {
         const p = P[i]
@@ -482,30 +582,62 @@ export class Scene3D {
       return false
     }
     let placed = 0
-    for (let tries = 0; placed < 260 && tries < 3000; tries++) {
+    for (let tries = 0; placed < 300 && tries < 3600; tries++) {
       const ang = Math.random() * Math.PI * 2
       const rr = Math.sqrt(Math.random()) * R * 0.92
       const x = cx + Math.cos(ang) * rr
       const z = cz + Math.sin(ang) * rr
       if (near(x, z)) continue
       placed++
-      const h = 4 + Math.random() * 5
-      const r = 1.5 + Math.random() * 1.4
-      const col = hex(Math.random() < 0.5 ? '#3f7d3a' : '#4f8f45')
+      const h = 4.5 + Math.random() * 5.5
+      const r = 1.4 + Math.random() * 1.5
+      const col = hex(['#39713a', '#4b8b42', '#5c9a4a', '#2f6b3c'][Math.floor(Math.random() * 4)])
       const j = 0.9 + Math.random() * 0.2
       const fc = [col[0] * j, col[1] * j, col[2] * j]
-      trunkB.box([x, 0.9, z], [0.22, 0, 0], [0, 0.9, 0], [0, 0, 0.22], null, 1)
-      const tip = [x, 1.6 + h, z]
-      const S = 7
-      for (let k = 0; k < S; k++) {
-        const a1 = (k / S) * Math.PI * 2
-        const a2 = ((k + 1) / S) * Math.PI * 2
-        const p1 = [x + Math.cos(a1) * r, 1.4, z + Math.sin(a1) * r]
-        const p2 = [x + Math.cos(a2) * r, 1.4, z + Math.sin(a2) * r]
-        const shade = k % 2 ? fc : mul(fc, 0.9)
-        foliageB.tri(p1, tip, p2, shade, null, [[0, 0], [0.5, 1], [1, 0]])
+      const trunkH = 0.9 + h * 0.12
+      trunkB.box([x, trunkH / 2, z], [0.2, 0, 0], [0, trunkH / 2, 0], [0, 0, 0.2], null, 1)
+
+      // 多层树冠：一层尖塔看起来像三角形纸片，三层的轮廓更像针叶树
+      const tiers = 3
+      const S = 8
+      for (let t = 0; t < tiers; t++) {
+        const y0 = trunkH * 0.55 + t * h * 0.27
+        const rr2 = r * (1 - t * 0.24)
+        const tip = [x, y0 + h * 0.5, z]
+        for (let k = 0; k < S; k++) {
+          const a1 = (k / S) * Math.PI * 2
+          const a2 = ((k + 1) / S) * Math.PI * 2
+          const p1 = [x + Math.cos(a1) * rr2, y0, z + Math.sin(a1) * rr2]
+          const p2 = [x + Math.cos(a2) * rr2, y0, z + Math.sin(a2) * rr2]
+          const shade = (k + t) % 2 ? fc : mul(fc, 0.86)
+          foliageB.tri(p1, tip, p2, shade, null, [[0, 0], [0.5, 1], [1, 0]])
+        }
       }
     }
+
+    // 轨道旁散落石块与野花：都是合并进同一批 mesh 的小面片，不增加 draw call
+    const flowerCols = ['#f6d76b', '#f3a4b5', '#ffffff', '#b9a0e8']
+    for (let i = 0; i < 900; i++) {
+      const p = P[Math.floor(Math.random() * (n - 1))]
+      const a = Math.random() * Math.PI * 2
+      const d = 4 + Math.random() * 26
+      const x = p[0] + Math.cos(a) * d
+      const z = p[2] + Math.sin(a) * d
+      if (Math.random() < 0.24) {
+        const s = 0.18 + Math.random() * 0.42
+        const rock = hex(['#8d8982', '#a7a29a', '#6f716c'][Math.floor(Math.random() * 3)])
+        decorB.box([x, s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
+      } else {
+        const c = hex(flowerCols[Math.floor(Math.random() * flowerCols.length)])
+        const s = 0.12 + Math.random() * 0.12
+        decorB.quad(
+          [x - s, 0.07, z], [x + s, 0.07, z],
+          [x + s, 0.07, z + s], [x - s, 0.07, z + s],
+          c, [[0, 0], [1, 0], [1, 1], [0, 1]]
+        )
+      }
+    }
+
     const trunkMesh = new THREE.Mesh(trunkB.geometry(), this.mats.treeTrunk)
     trunkMesh.castShadow = true
     trunkMesh.frustumCulled = false
@@ -517,6 +649,11 @@ export class Scene3D {
     foliageMesh.frustumCulled = false
     scene.add(foliageMesh)
     this.groups.foliage = foliageMesh
+
+    const decorMesh = new THREE.Mesh(decorB.geometry(), this.mats.decor)
+    decorMesh.frustumCulled = false
+    scene.add(decorMesh)
+    this.groups.decor = decorMesh
 
     /* ---------- 远山（两层：近处草丘 + 远处雾山） ---------- */
     const mountainB = new Builder()
@@ -545,6 +682,7 @@ export class Scene3D {
 
     /* ---------- 轨道与组件 ---------- */
     const railB = new Builder()
+    const railHeadB = new Builder()
     const spineB = new Builder()
     const tube = (builder, off, r, sides, uScale) => {
       let prevRing = null
@@ -573,6 +711,8 @@ export class Scene3D {
     }
     tube(railB, [0.55, 0], 0.085, 6, 6)
     tube(railB, [-0.55, 0], 0.085, 6, 6)
+    tube(railHeadB, [0.55, 0.06], 0.032, 6, 6)
+    tube(railHeadB, [-0.55, 0.06], 0.032, 6, 6)
     tube(spineB, [0, -0.38], 0.15, 6, 3)
 
     /* 枕木 */
@@ -615,6 +755,7 @@ export class Scene3D {
     }
 
     addMesh(railB, this.mats.rail, 'rails', { cast: true, recv: true })
+    addMesh(railHeadB, this.mats.railHead, 'railHeads', { cast: true })
     addMesh(spineB, this.mats.spine, 'spine', { cast: true })
     addMesh(tieB, this.mats.tie, 'ties', { cast: true, recv: true })
     addMesh(platB, this.mats.platform, 'platform', { cast: true, recv: true })
@@ -716,6 +857,23 @@ export class Scene3D {
     this.camera.up.set(c.U[0], c.U[1], c.U[2])
     this.camera.lookAt(eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2])
 
+    // 弯道侧倾：切向变化投影到侧向轴，让身体像真车一样往弯心倒
+    const turn = dot(sub(ahead.T, c.T), c.B)
+    const targetRoll = clamp(turn * 2.4, -0.16, 0.16)
+    this.roll += (targetRoll - this.roll) * 0.09
+    this.camera.rotateZ(this.roll)
+
+    // 速度越快视野越广（真实第一人称的隧道感），渐变避免跳变
+    const targetFov = 68 + clamp(v * 0.32, 0, 17)
+    if (Math.abs(this.camera.fov - targetFov) > 0.15) {
+      this.camera.fov += (targetFov - this.camera.fov) * 0.08
+      this.camera.updateProjectionMatrix()
+    }
+    if (this.cockpit) {
+      this.cockpit.position.y = Math.sin(tt * 23) * shake * 0.6
+      this.cockpit.rotation.z = Math.sin(tt * 17) * shake * 0.35
+    }
+
     if (this.car) {
       const m = new THREE.Matrix4()
       m.makeBasis(
@@ -726,7 +884,11 @@ export class Scene3D {
       this.car.position.set(c.P[0], c.P[1], c.P[2])
       this.car.quaternion.setFromRotationMatrix(m)
     }
-    this.renderer.render(this.scene, this.camera)
+
+    // 径向模糊随速度上升；composer 不可用时退回直接渲染
+    if (this.blurPass) this.blurPass.uniforms.amount.value = clamp((v - 10) / 30, 0, 1) * 0.075
+    if (this.composer) this.composer.render()
+    else this.renderer.render(this.scene, this.camera)
   }
 
   disposeScene() {
@@ -759,8 +921,19 @@ export class Scene3D {
       }
       this.mats = null
     }
+    if (this.cockpit) {
+      this.cockpit.traverse((o) => o.geometry?.dispose())
+      this.cockpit.clear()
+    }
+    if (this.cockpitMats) {
+      for (const m of this.cockpitMats) m.dispose()
+      this.cockpitMats = null
+    }
     if (this.scene?.background?.dispose) this.scene.background.dispose()
     this.scene?.environment?.dispose?.()
+    this.composer?.dispose?.()
+    this.composer = null
+    this.blurPass = null
     this.renderer?.dispose()
     this.renderer = null
     this.ready = false

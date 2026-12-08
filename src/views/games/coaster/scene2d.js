@@ -85,49 +85,150 @@ export class Scene2D {
     b.scale(this.DPR, this.DPR)
     const W = this.W
     const H = this.H
+    const gy = eng.groundY * eng.view.s + eng.view.oy
+
+    // 固定种子：同一视图每次重绘都得到同一片云和同一丛草，不会闪
+    let seed = 20261208
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return seed / 4294967296
+    }
+
+    /* 天空：从高空的蓝到地平线的暖白 */
     const sky = b.createLinearGradient(0, 0, 0, H)
-    sky.addColorStop(0, '#7cc3ee')
-    sky.addColorStop(0.7, '#cfeaf8')
-    sky.addColorStop(1, '#eaf6fb')
+    sky.addColorStop(0, '#6db8ea')
+    sky.addColorStop(0.45, '#a8d9f2')
+    sky.addColorStop(0.78, '#dceff8')
+    sky.addColorStop(1, '#f7f1df')
     b.fillStyle = sky
     b.fillRect(0, 0, W, H)
-    const sg = b.createRadialGradient(W * 0.82, H * 0.16, 0, W * 0.82, H * 0.16, 120)
-    sg.addColorStop(0, 'rgba(255,250,220,.95)')
-    sg.addColorStop(0.25, 'rgba(255,245,200,.6)')
-    sg.addColorStop(1, 'rgba(255,245,200,0)')
-    b.fillStyle = sg
+
+    /* 太阳：柔光 + 几道很淡的光芒 */
+    const sx = W * 0.83
+    const sy = H * 0.15
+    const glow = b.createRadialGradient(sx, sy, 0, sx, sy, Math.min(W, H) * 0.42)
+    glow.addColorStop(0, 'rgba(255,252,226,.96)')
+    glow.addColorStop(0.16, 'rgba(255,246,205,.62)')
+    glow.addColorStop(0.5, 'rgba(255,242,205,.18)')
+    glow.addColorStop(1, 'rgba(255,242,205,0)')
+    b.fillStyle = glow
     b.fillRect(0, 0, W, H)
-    const cloud = (x, y, s) => {
-      b.fillStyle = 'rgba(255,255,255,.85)'
-      ;[
-        [0, 0, 1],
-        [0.9, -0.35, 0.8],
-        [1.7, 0, 0.9],
-        [0.8, 0.25, 0.9],
-      ].forEach(([dx, dy, r]) => {
-        b.beginPath()
-        b.arc(x + dx * 30 * s, y + dy * 30 * s, 26 * r * s, 0, Math.PI * 2)
-        b.fill()
-      })
+    b.save()
+    b.translate(sx, sy)
+    for (let k = 0; k < 12; k++) {
+      b.rotate(Math.PI / 6)
+      b.fillStyle = 'rgba(255,248,214,.10)'
+      b.beginPath()
+      b.moveTo(0, 0)
+      b.lineTo(-7, 150)
+      b.lineTo(7, 150)
+      b.closePath()
+      b.fill()
     }
-    cloud(W * 0.12, H * 0.17, 0.9)
-    cloud(W * 0.55, H * 0.1, 0.7)
-    cloud(W * 0.82, H * 0.24, 0.55)
-    const gy = eng.groundY * eng.view.s + eng.view.oy
-    b.fillStyle = '#b6dcc4'
-    b.beginPath()
-    b.moveTo(0, gy)
-    for (let x = 0; x <= W; x += 20) b.lineTo(x, gy - 40 - 26 * Math.sin(x / 140) - 14 * Math.sin(x / 53 + 1))
-    b.lineTo(W, gy)
-    b.closePath()
-    b.fill()
-    const gg = b.createLinearGradient(0, gy, 0, Math.max(gy + 1, H))
-    gg.addColorStop(0, '#7dc36b')
-    gg.addColorStop(1, '#4f9a45')
+    b.restore()
+
+    /* 云：上亮下灰，有体积感 */
+    const cloud = (x, y, s) => {
+      const puffs = [
+        [0, 0, 1], [0.85, -0.32, 0.78], [1.65, -0.06, 0.9],
+        [0.8, 0.18, 0.92], [-0.72, 0.1, 0.66],
+      ]
+      b.save()
+      b.translate(x, y)
+      b.scale(s, s)
+      b.fillStyle = 'rgba(186,211,222,.55)'
+      for (const [dx, dy, r] of puffs) {
+        b.beginPath()
+        b.arc(dx * 30, dy * 30 + 6, 25 * r, 0, Math.PI * 2)
+        b.fill()
+      }
+      b.fillStyle = 'rgba(255,255,255,.94)'
+      for (const [dx, dy, r] of puffs) {
+        b.beginPath()
+        b.arc(dx * 30, dy * 30, 25 * r, 0, Math.PI * 2)
+        b.fill()
+      }
+      b.restore()
+    }
+    cloud(W * 0.11, H * 0.18, 0.95)
+    cloud(W * 0.52, H * 0.1, 0.72)
+    cloud(W * 0.68, H * 0.28, 0.52)
+    cloud(W * 0.28, H * 0.34, 0.4)
+
+    /* 两层远山：近山偏绿、远山偏蓝，中间留一道雾 */
+    const ridge = (baseline, amp, color, phase) => {
+      b.fillStyle = color
+      b.beginPath()
+      b.moveTo(0, gy)
+      for (let x = 0; x <= W; x += 12) {
+        const y = baseline - amp * (0.55 + 0.45 * Math.sin(x / 190 + phase)) - amp * 0.22 * Math.sin(x / 61 + phase * 2)
+        b.lineTo(x, y)
+      }
+      b.lineTo(W, gy)
+      b.closePath()
+      b.fill()
+    }
+    ridge(gy - 62, 30, 'rgba(150,183,199,.45)', 2.1)
+    ridge(gy - 24, 38, '#b3d8bf', 0.4)
+    ridge(gy - 8, 26, '#94c99a', 1.7)
+
+    /* 草地：渐变 + 草叶短线 + 零星野花，别做成一整块死绿 */
+    const gg = b.createLinearGradient(0, gy - 4, 0, Math.max(gy + 1, H))
+    gg.addColorStop(0, '#8dcc72')
+    gg.addColorStop(0.35, '#72b65e')
+    gg.addColorStop(1, '#4c9342')
     b.fillStyle = gg
     b.fillRect(0, gy, W, Math.max(0, H - gy))
-    b.fillStyle = 'rgba(0,0,0,.08)'
-    b.fillRect(0, gy, W, 3)
+    b.lineCap = 'round'
+    for (let i = 0; i < Math.max(80, W * 0.32); i++) {
+      const x = rnd() * W
+      const y = gy + rnd() * Math.max(1, H - gy)
+      const h = 3 + rnd() * 7
+      b.strokeStyle = rnd() < 0.5 ? 'rgba(255,255,255,.16)' : 'rgba(20,70,25,.13)'
+      b.lineWidth = 1
+      b.beginPath()
+      b.moveTo(x, y)
+      b.lineTo(x - 1.5 + rnd() * 3, y - h)
+      b.stroke()
+    }
+    for (let i = 0; i < W * 0.06; i++) {
+      b.fillStyle = ['rgba(255,236,140,.85)', 'rgba(255,255,255,.8)', 'rgba(247,170,190,.8)'][Math.floor(rnd() * 3)]
+      b.beginPath()
+      b.arc(rnd() * W, gy + 6 + rnd() * Math.max(1, H - gy - 6), 1.4 + rnd(), 0, Math.PI * 2)
+      b.fill()
+    }
+
+    /* 地平线上一排小树，给空旷的天空一个尺度参照 */
+    for (let i = 0; i < 26; i++) {
+      const x = (i + 0.5) * (W / 26) + (rnd() - 0.5) * 18
+      const h = 12 + rnd() * 22
+      const y = gy - 2 - rnd() * 8
+      b.fillStyle = 'rgba(38,86,54,.42)'
+      b.fillRect(x - 1, y - h * 0.42, 2, h * 0.42)
+      b.beginPath()
+      b.moveTo(x, y - h)
+      b.lineTo(x + h * 0.3, y - h * 0.18)
+      b.lineTo(x - h * 0.3, y - h * 0.18)
+      b.closePath()
+      b.fill()
+    }
+    b.fillStyle = 'rgba(24,58,28,.16)'
+    b.fillRect(0, gy, W, 2)
+
+    /* 纸张颗粒：很淡的一层噪点，把平涂变得像印刷品 */
+    const tile = document.createElement('canvas')
+    tile.width = tile.height = 64
+    const tc = tile.getContext('2d')
+    const img = tc.createImageData(64, 64)
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = rnd() > 0.5 ? 255 : 0
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v
+      img.data[i + 3] = 7
+    }
+    tc.putImageData(img, 0, 0)
+    b.fillStyle = b.createPattern(tile, 'repeat')
+    b.fillRect(0, 0, W, H)
+
     this.backdrop = c
     this.layer = null
   }
@@ -239,6 +340,8 @@ export class Scene2D {
         if (y < gy - 4) {
           ctx.moveTo(x, y + 0.3 * s)
           ctx.lineTo(x, gy)
+          ctx.fillStyle = c.post
+          ctx.fillRect(x - 0.34 * s, gy - 0.07 * s, 0.68 * s, 0.14 * s)
         }
       }
     }
@@ -258,12 +361,25 @@ export class Scene2D {
     }
     ctx.stroke()
     // 两根钢轨（与相邻段重叠一个采样点，接缝就看不出来了）
-    ctx.lineWidth = Math.max(2, 0.16 * s)
-    ctx.strokeStyle = c.rail
     const a1 = Math.max(0, a - 1)
     const b1 = Math.min(R.n - 1, b + 1)
+    // 轨下压一层淡影，轨道就从「贴纸」变成有厚度的东西
+    ctx.save()
+    ctx.translate(0, Math.max(1, 0.075 * s))
+    ctx.lineWidth = Math.max(3, 0.23 * s)
+    ctx.strokeStyle = 'rgba(28,45,58,.16)'
     line(0.3, a1, b1)
     line(-0.3, a1, b1)
+    ctx.restore()
+    ctx.lineWidth = Math.max(2, 0.16 * s)
+    ctx.strokeStyle = c.rail
+    line(0.3, a1, b1)
+    line(-0.3, a1, b1)
+    // 钢轨顶面的高光
+    ctx.lineWidth = Math.max(1, 0.05 * s)
+    ctx.strokeStyle = 'rgba(255,255,255,.42)'
+    line(0.26, a1, b1)
+    line(-0.34, a1, b1)
   }
 
   drawStation(eng, R) {

@@ -6,6 +6,8 @@
     <canvas ref="cv3d" class="layer layer-3d" :class="{ on: state.pov3d }"></canvas>
     <!-- 迷你地图 -->
     <canvas v-show="state.pov3d && state.showMini" ref="cvMini" class="minimap"></canvas>
+    <!-- 高速时的放射状速度线 -->
+    <div v-show="state.pov3d" class="speed-lines" :style="{ opacity: speedOpacity }"></div>
 
     <!-- 顶部工具条 -->
     <div class="hud">
@@ -125,7 +127,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { CoasterEngine } from './coaster'
 
 const cv2d = ref(null)
@@ -145,6 +147,8 @@ const state = reactive({
 })
 
 const showResult = ref(false)
+const speed = ref(0)
+const speedOpacity = computed(() => Math.min(0.42, Math.max(0, (speed.value - 12) / 60)))
 const toast = ref('')
 let toastTimer = 0
 let engine = null
@@ -165,6 +169,7 @@ onMounted(() => {
     miniCanvas: cvMini.value,
     onState: (s) => Object.assign(state, s),
     onToast: flash,
+    onSpeed: (v) => { speed.value = v },
     onFinish: () => {
       showResult.value = true
     },
@@ -224,6 +229,7 @@ function start() {
 
 function reset() {
   showResult.value = false
+  speed.value = 0
   engine?.resetDraw()
 }
 
@@ -320,6 +326,16 @@ async function copyLink() {
   &.mode-shared .layer-2d {
     cursor: default;
   }
+
+  /* 第一人称暗角：把视线往画面中心收，速度感更强 */
+  &.pov::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: radial-gradient(ellipse at 50% 46%, transparent 52%, rgba(10, 22, 32, 0.3) 100%);
+  }
 }
 
 /* ---------- 顶部工具条 ---------- */
@@ -338,10 +354,17 @@ async function copyLink() {
 .brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   margin-right: auto;
+  padding: 7px 15px 7px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 6px 18px rgba(20, 50, 80, 0.1);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   font-weight: 900;
-  font-size: 17px;
+  font-size: 16px;
   letter-spacing: -0.01em;
   white-space: nowrap;
   color: #14202b;
@@ -366,7 +389,8 @@ async function copyLink() {
   min-width: 40px;
   padding: 0 13px;
   border-radius: 20px;
-  background: rgba(20, 32, 43, 0.82);
+  background: rgba(20, 32, 43, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: #fff;
   font-size: 15px;
   font-weight: 800;
@@ -376,7 +400,10 @@ async function copyLink() {
   align-items: center;
   justify-content: center;
   position: relative;
-  transition: background 0.25s, color 0.25s;
+  box-shadow: 0 6px 18px rgba(10, 25, 40, 0.18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.25s, color 0.25s, transform 0.15s;
   svg {
     width: 22px;
     height: 22px;
@@ -384,6 +411,7 @@ async function copyLink() {
   }
   &:hover {
     background: rgba(20, 32, 43, 0.95);
+    transform: translateY(-1px);
   }
   &.tog {
     padding: 0;
@@ -423,6 +451,29 @@ async function copyLink() {
   pointer-events: none;
 }
 
+/* ---------- 放射状速度线 ---------- */
+.speed-lines {
+  position: absolute;
+  inset: -8%;
+  z-index: 3;
+  pointer-events: none;
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(255, 255, 255, 0) 0deg 2.4deg,
+    rgba(255, 255, 255, 0.8) 2.9deg 3.2deg,
+    rgba(255, 255, 255, 0) 3.7deg 7deg
+  );
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 34%, #000 82%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 34%, #000 82%);
+  mix-blend-mode: screen;
+  transition: opacity 0.25s ease;
+  animation: rush 0.42s linear infinite;
+}
+@keyframes rush {
+  from { transform: scale(1); }
+  to { transform: scale(1.055); }
+}
+
 /* ---------- 开场提示 ---------- */
 .hint {
   position: absolute;
@@ -431,6 +482,13 @@ async function copyLink() {
   transform: translate(-50%, -50%);
   z-index: 4;
   width: min(94vw, 520px);
+  padding: 26px 22px 18px;
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 18px 50px rgba(30, 70, 100, 0.12);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   text-align: center;
   pointer-events: none;
 
@@ -532,10 +590,11 @@ async function copyLink() {
 }
 .card {
   width: min(440px, 100%);
-  padding: 18px 18px 14px;
-  border-radius: 22px;
-  background: #fff;
-  box-shadow: 0 20px 60px rgba(0, 30, 60, 0.35);
+  padding: 20px 20px 16px;
+  border-radius: 24px;
+  background: linear-gradient(160deg, #ffffff, #faf7f1);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 24px 70px rgba(0, 30, 60, 0.38), inset 0 1px 0 #fff;
   animation: up 0.45s cubic-bezier(0.2, 0.9, 0.25, 1.1);
 }
 @keyframes up {

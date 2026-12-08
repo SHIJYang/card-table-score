@@ -32,6 +32,8 @@ export class CoasterEngine {
     this.onToast = opts.onToast || (() => {})
     this.onFinish = opts.onFinish || (() => {})
     this.onShared = opts.onShared || (() => {})
+    this.onSpeed = opts.onSpeed || (() => {})
+    this.speedTick = 0
 
     this.scene2d = new Scene2D(this.canvas)
     this.scene3d = new Scene3D(opts.canvas3d)
@@ -445,6 +447,12 @@ export class CoasterEngine {
       if (this.mode === 'ride' && this.ride) {
         stepRideBy(this.ride, this.track, dt, () => this.audio.release())
         this.audio.wind(this.ride.ended ? 0 : this.ride.v)
+        // 速度线不需要每帧更新，80ms 一次足够跟手也不会让 Vue 频繁刷新
+        this.speedTick -= dt
+        if (this.speedTick <= 0) {
+          this.speedTick = 0.08
+          this.onSpeed(this.ride.ended ? 0 : this.ride.v)
+        }
         if (this.ride.lift) {
           this.clickT -= dt
           if (this.clickT <= 0) {
