@@ -17,23 +17,26 @@
           <el-dropdown-menu>
             <el-dropdown-item command="/score">{{ t('nav.score') }}</el-dropdown-item>
             <el-dropdown-item command="/gomoku">{{ t('nav.gomoku') }}</el-dropdown-item>
+            <el-dropdown-item command="/2048">{{ t('nav.2048') }}</el-dropdown-item>
+            <el-dropdown-item command="/yang">{{ t('nav.yang') }}</el-dropdown-item>
+            <el-dropdown-item command="/trees">{{ t('nav.christmasTree') }}</el-dropdown-item>
+            <el-dropdown-item command="/music">{{ t('nav.music') }}</el-dropdown-item>
+            <el-dropdown-item command="/live">{{ t('nav.live') }}</el-dropdown-item>
+            <el-dropdown-item command="/coaster">{{ t('nav.coaster') }}</el-dropdown-item>
+            <el-dropdown-item command="/linerider">{{ t('nav.lineRider') }}</el-dropdown-item>
+            <el-dropdown-item command="/pixel-stack">{{ t('nav.pixelStack') }}</el-dropdown-item>
+            <el-dropdown-item command="/harbor">{{ t('nav.jellyHarbor') }}</el-dropdown-item>
+
+            <!-- 暂未使用：页面在 src/views/unused/，路由已注释 -->
             <!-- <el-dropdown-item command="/go">{{ t('nav.go') }}</el-dropdown-item> -->
             <!-- <el-dropdown-item command="/shop">{{ t('nav.shop') }}</el-dropdown-item> -->
             <!-- <el-dropdown-item command="/snake">{{ t('nav.snake') }}</el-dropdown-item> -->
-            <el-dropdown-item command="/2048">{{ t('nav.2048') }}</el-dropdown-item>
-            <el-dropdown-item command="/yang">{{ t('nav.yang') }}</el-dropdown-item>
             <!-- <el-dropdown-item command="/try">{{ t('nav.try') }}</el-dropdown-item> -->
-            <el-dropdown-item command="/trees">{{ t('nav.christmasTree') }}</el-dropdown-item>
-            <!-- <el-dropdown-item command="/people">{{ t('nav.people') }}</el-dropdown-item>
-            <el-dropdown-item command="/player">{{ t('nav.player') }}</el-dropdown-item> -->
-            <el-dropdown-item command="/music">{{ t('nav.music') }}</el-dropdown-item>
-            <el-dropdown-item command="/live">{{ t('nav.live') }}</el-dropdown-item>
+            <!-- <el-dropdown-item command="/people">{{ t('nav.people') }}</el-dropdown-item> -->
+            <!-- <el-dropdown-item command="/player">{{ t('nav.player') }}</el-dropdown-item> -->
             <!-- <el-dropdown-item command="/spindou">{{ t('nav.spindou') }}</el-dropdown-item> -->
             <!-- <el-dropdown-item command="/garden">{{ t('nav.garden') }}</el-dropdown-item> -->
-            <el-dropdown-item command="/coaster">{{ t('nav.coaster') }}</el-dropdown-item>
-            <el-dropdown-item command="/pixel-stack">{{ t('nav.pixelStack') }}</el-dropdown-item>
-            <el-dropdown-item command="/harbor">{{ t('nav.jellyHarbor') }}</el-dropdown-item>
-              <!-- <el-dropdown-item command="/vrview">{{ t('nav.vrview') }}</el-dropdown-item> -->
+            <!-- <el-dropdown-item command="/vrview">{{ t('nav.vrview') }}</el-dropdown-item> -->
           </el-dropdown-menu>
         </template>
       </el-dropdown>
