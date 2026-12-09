@@ -585,26 +585,40 @@ export class Scene3D {
     const trunkB = new Builder()
     const decorB = new Builder()
     const treeSpots = []
-    const near = (x, z) => {
+    const near = (x, z, minR2) => {
       for (let i = 0; i < n; i += 4) {
         const p = P[i]
-        if ((p[0] - x) ** 2 + (p[2] - z) ** 2 < 49) return true
+        if ((p[0] - x) ** 2 + (p[2] - z) ** 2 < minR2) return true
       }
       return false
     }
     let placed = 0
-    for (let tries = 0; placed < 300 && tries < 3600; tries++) {
+    for (let tries = 0; placed < 320 && tries < 5000; tries++) {
       const ang = Math.random() * Math.PI * 2
       const rr = Math.sqrt(Math.random()) * R * 0.92
       const x = cx + Math.cos(ang) * rr
       const z = cz + Math.sin(ang) * rr
-      if (near(x, z)) continue
+      // 三档高度分布：少数参天树 + 多数中树 + 少量幼树，避免整片林子一样高
+      const roll = Math.random()
+      let h
+      if (roll < 0.13) h = 16 + Math.random() * 7      // 参天树 16~23m
+      else if (roll < 0.32) h = 3.5 + Math.random() * 4 // 幼树 3.5~7.5m
+      else h = 8 + Math.random() * 7                    // 中树 8~15m
+      // 树越高，离轨道越远，避免大树冠扫进第一人称视野
+      const minD = 7 + h * 0.28
+      if (near(x, z, minD * minD)) continue
       placed++
-      const h = 6 + Math.random() * 6
-      const r = 2 + Math.random() * 1.6
-      const trunkH = 0.9 + h * 0.12
-      trunkB.box([x, trunkH / 2, z], [0.2, 0, 0], [0, trunkH / 2, 0], [0, 0, 0.2], null, 1)
-      treeSpots.push({ x, z, h, r, trunkH, broad: Math.random() < 0.5, rot: Math.random() * Math.PI })
+      const r = h * (0.16 + Math.random() * 0.08)
+      const trunkR = 0.13 + h * 0.013
+      const trunkH = 1.1 + h * 0.16
+      trunkB.box([x, trunkH / 2, z], [trunkR, 0, 0], [0, trunkH / 2, 0], [0, 0, trunkR], null, 1)
+      treeSpots.push({
+        x, z, h, r, trunkH,
+        broad: Math.random() < 0.5,
+        rot: Math.random() * Math.PI,
+        cards: 3 + Math.floor(Math.random() * 3),      // 每层 3~5 片，绕一圈
+        lean: (Math.random() - 0.5) * 0.14,            // 轻微倾斜，轮廓更自然
+      })
     }
 
     // 轨道旁散落石块与野花：都是合并进同一批 mesh 的小面片，不增加 draw call
@@ -636,7 +650,9 @@ export class Scene3D {
     scene.add(trunkMesh)
     this.groups.trunks = trunkMesh
 
-    /* ---------- 树叶：照片 alpha 卡片，每棵树两片交叉，合计 2 个 draw call ---------- */
+    /* ---------- 树叶：照片 alpha 卡片分层叠成树冠，合计 2 个 draw call ----------
+       针叶树按底宽顶窄叠 5 层（锥形），阔叶树叠 3 层（团状）；
+       每层几片接近正方形的交叉卡片，避免把枝条贴图纵向拉成芦苇。 */
     const makeCards = (spots, mat, key, crop) => {
       if (!spots.length) return
       const geo = new THREE.PlaneGeometry(1, 1)
@@ -648,18 +664,37 @@ export class Scene3D {
           crop[2] + uv.getY(i) * (crop[3] - crop[2])
         )
       }
-      const mesh = new THREE.InstancedMesh(geo, mat, spots.length * 5)
+      const layersOf = (t) => (t.broad ? 3 : 5)
+      const total = spots.reduce((sum, t) => sum + t.cards * layersOf(t), 0)
+      const mesh = new THREE.InstancedMesh(geo, mat, total)
       const dummy = new THREE.Object3D()
       let k = 0
       for (const t of spots) {
-        const w = t.r * (t.broad ? 2.7 : 3.2)
-        const hh = t.h * (t.broad ? 1.15 : 1.45)
-        for (let c = 0; c < 5; c++) {
-          dummy.position.set(t.x, t.trunkH + hh * 0.42, t.z)
-          dummy.rotation.set(0, t.rot + c * Math.PI / 5, 0)
-          dummy.scale.set(w, hh, 1)
-          dummy.updateMatrix()
-          mesh.setMatrixAt(k++, dummy.matrix)
+        const layers = layersOf(t)
+        // 卡片高度接近宽度：整棵树的冠高由层数撑起，单张卡片不再被拉长
+        const cardH = t.h * (t.broad ? 0.62 : 0.44)
+        const baseW = t.r * (t.broad ? 2.2 : 2.4)
+        for (let L = 0; L < layers; L++) {
+          const f = (L + 0.5) / layers                    // 0~1，从树冠底到顶
+          // 针叶树锥形收窄，阔叶树中部最宽
+          const taper = t.broad
+            ? 0.78 + 0.34 * Math.sin(f * Math.PI)
+            : 1.12 - f * 0.82
+          const y = t.trunkH + f * t.h * (t.broad ? 1.15 : 1.0)
+          for (let c = 0; c < t.cards; c++) {
+            const a = t.rot + (c / t.cards) * Math.PI + L * 0.4
+            const jitter = 0.85 + Math.random() * 0.3
+            const w = baseW * taper * jitter
+            dummy.position.set(
+              t.x + Math.cos(a) * w * 0.16,
+              y + (Math.random() - 0.5) * cardH * 0.25,
+              t.z + Math.sin(a) * w * 0.16
+            )
+            dummy.rotation.set(t.lean, a, t.lean * 0.5)
+            dummy.scale.set(w, cardH * taper * jitter, 1)
+            dummy.updateMatrix()
+            mesh.setMatrixAt(k++, dummy.matrix)
+          }
         }
       }
       mesh.instanceMatrix.needsUpdate = true
