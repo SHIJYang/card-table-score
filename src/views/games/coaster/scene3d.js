@@ -104,12 +104,14 @@ class Builder {
     const N = nrm || norm(cross(sub(b, a), sub(c, a)))
     const U = uvs || [[0, 0], [0, 0], [0, 0]]
     const verts = [a, b, c]
-    // col 既可以是整块一个颜色，也可以是三个顶点各自的颜色（地面起伏的深浅用它）
+    // col / nrm 都可以是「整块一个」或「三个顶点各自一个」（起伏地面用逐顶点法线）
     const per = Array.isArray(col) && Array.isArray(col[0]) ? col : null
+    const perN = Array.isArray(nrm) && Array.isArray(nrm[0]) ? nrm : null
     for (let i = 0; i < 3; i++) {
       const v = verts[i]
+      const nn = perN ? perN[i] : N
       this.p.push(v[0], v[1], v[2])
-      this.n.push(N[0], N[1], N[2])
+      this.n.push(nn[0], nn[1], nn[2])
       this.uv.push(U[i][0], U[i][1])
       const cc = per ? per[i] : col
       if (cc) {
@@ -215,6 +217,20 @@ export class Scene3D {
     this.track = null
     this.ready = false
     this.failed = false
+    this.quality = 'high'
+    this.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false
+  }
+
+  /** 按设备能力分三档：low 关阴影/后处理/HDR，mid 降 DPR 和植被量 */
+  detectQuality() {
+    const nav = navigator || {}
+    const mem = nav.deviceMemory || 8
+    const cores = nav.hardwareConcurrency || 8
+    const data = nav.connection?.saveData === true
+    const small = Math.min(window.innerWidth || 1920, window.innerHeight || 1080) < 700
+    if (data || mem <= 3 || cores <= 3) return 'low'
+    if (mem <= 6 || cores <= 6 || small) return 'mid'
+    return 'high'
   }
 
   init() {
@@ -228,10 +244,12 @@ export class Scene3D {
       this.failed = true
       return false
     }
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
-    
-    // 开启阴影和真实色调映射
-    this.renderer.shadowMap.enabled = true
+    this.quality = this.detectQuality()
+    const cap = this.quality === 'low' ? 1 : this.quality === 'mid' ? 1.4 : 1.75
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap))
+
+    // 低配关阴影：省一张 2K shadow map 和每帧的深度 pass
+    this.renderer.shadowMap.enabled = this.quality !== 'low'
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.1
@@ -248,23 +266,26 @@ export class Scene3D {
     this.scene.add(this.camera)
     this.buildCockpit()
 
-    // 后处理链：只在速度快时提高 amount，静止时等于原图
-    this.composer = new EffectComposer(this.renderer)
-    this.composer.addPass(new RenderPass(this.scene, this.camera))
-    this.blurPass = new ShaderPass(RADIAL_BLUR)
-    this.composer.addPass(this.blurPass)
-    // 后处理最后一步才做色调映射 / sRGB 转换，否则 HDR 天空会直接过曝成白
-    this.composer.addPass(new OutputPass())
+    // 后处理链：只在速度快时提高 amount，静止时等于原图；低配直接用原生渲染
+    if (this.quality !== 'low') {
+      this.composer = new EffectComposer(this.renderer)
+      this.composer.addPass(new RenderPass(this.scene, this.camera))
+      this.blurPass = new ShaderPass(RADIAL_BLUR)
+      this.composer.addPass(this.blurPass)
+      // 后处理最后一步才做色调映射 / sRGB 转换，否则 HDR 天空会直接过曝成白
+      this.composer.addPass(new OutputPass())
+    }
     this.roll = 0
 
     // 光照：半球光弱化，太阳光强化并投射阴影
     const hemi = new THREE.HemisphereLight(0xdff1ff, 0x6a9a55, 0.9)
     this.scene.add(hemi)
+    this.hemi = hemi
 
     const sun = new THREE.DirectionalLight(0xfff3d6, 3.0)
     sun.position.set(SUN[0] * 120, SUN[1] * 120, SUN[2] * 120)
-    sun.castShadow = true
-    sun.shadow.mapSize.set(2048, 2048)
+    sun.castShadow = this.quality !== 'low'
+    sun.shadow.mapSize.set(this.quality === 'high' ? 2048 : 1024, this.quality === 'high' ? 2048 : 1024)
     sun.shadow.camera.left = -150
     sun.shadow.camera.right = 150
     sun.shadow.camera.top = 150
@@ -277,9 +298,26 @@ export class Scene3D {
     // 平行光的 target 默认不在场景里，不挂进去它的矩阵就不会更新，阴影会投在原点
     this.scene.add(sun.target)
     this.sun = sun
+    this.timeOfDay = 'day'
 
     this.ready = true
     return true
+  }
+
+  /** 白天 / 黄昏：调整光照、天空、雾与曝光 */
+  setTimeOfDay(mode) {
+    if (!this.ready) return
+    this.timeOfDay = mode
+    const dusk = mode === 'dusk'
+    this.sun.color.set(dusk ? 0xff9b5e : 0xfff3d6)
+    this.sun.intensity = dusk ? 2.1 : 3.0
+    this.hemi.color.set(dusk ? 0xffb98a : 0xdff1ff)
+    this.hemi.groundColor.set(dusk ? 0x4a3a52 : 0x6a9a55)
+    this.hemi.intensity = dusk ? 0.55 : 0.9
+    this.scene.fog.color.set(dusk ? 0x9a7f92 : FOG)
+    this.renderer.toneMappingExposure = dusk ? 0.92 : 1.1
+    if (this.scene.background?.isTexture) this.scene.backgroundIntensity = dusk ? 0.42 : 1.0
+    if (this.scene.environment) this.scene.environmentIntensity = dusk ? 0.45 : 0.9
   }
 
   /** 座舱：安全压杆 + 卡扣 + 两只握着压杆的手（相机局部坐标，单位米） */
@@ -409,6 +447,7 @@ export class Scene3D {
         roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
       }),
       decor: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
+      crowd: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }),
       // 远山用不受光照影响的材质：要不然每片山体法线不同，会出现一条条竖着的折面
       mountain: new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }),
       path: new THREE.MeshStandardMaterial({
@@ -420,20 +459,25 @@ export class Scene3D {
       platformFloor: new THREE.MeshStandardMaterial({ color: 0x9a958c, roughness: 0.9, metalness: 0.05 }),
       buffer: new THREE.MeshStandardMaterial({ color: 0xffcf3a, roughness: 0.5, metalness: 0.3 }),
       carBody: new THREE.MeshStandardMaterial({ color: 0xffcf3a, roughness: 0.35, metalness: 0.35 }),
+      carGlass: new THREE.MeshStandardMaterial({ color: 0x243d52, roughness: 0.12, metalness: 0.35, envMapIntensity: 1.2 }),
       carDark: new THREE.MeshStandardMaterial({ color: 0x4a5560, roughness: 0.4, metalness: 0.7 }),
       carLight: new THREE.MeshStandardMaterial({ color: 0xfff6d0, roughness: 0.2, emissive: 0xfff0b0, emissiveIntensity: 0.6 }),
     }
 
-    // === HDR：既做环境反射，也直接当天空背景（之前只做反射，天空是渐变兜底）===
+    // === HDR：既做环境反射，也直接当天空背景；低配跳过 5.4MB 的 HDR，用渐变兜底 ===
+    if (this.quality === 'low') {
+      this.loadGroundMaps(texLoader)
+      return
+    }
     const hdrLoader = new HDRLoader()
     hdrLoader.load('/textures/sunflowers_puresky_2k.hdr', (texture) => {
       if (!this.scene) return
       texture.mapping = THREE.EquirectangularReflectionMapping
       this.scene.environment = texture
-      this.scene.environmentIntensity = 0.9
       this.scene.background = texture // 天空用这张 HDR（加载完前用渐变贴图兜底）
-      this.scene.backgroundIntensity = 1.0
       this.scene.backgroundBlurriness = 0.0
+      // 若用户已切到黄昏，别用默认值覆盖
+      this.setTimeOfDay(this.timeOfDay)
     })
 
     // === 地面贴图（可选，放进去就自动生效）===
@@ -509,41 +553,71 @@ export class Scene3D {
     const cz = (z0 + z1) / 2
     const R = Math.max(380, Math.max(x1 - x0, z1 - z0) / 2 + 260)
 
+    /* ---------- 起伏地形 ----------
+       轨道走廊（离轨道一定范围）压平到 y≈0，否则站台和低谷段会穿进地里；
+       远离轨道的地方用两层低频正弦叠出丘陵，树和支柱按同一函数贴地。 */
+    const gh = (x, z) => {
+      const base = 3.4 * Math.sin(x * 0.0055 + Math.cos(z * 0.004) * 1.4)
+        + 2.2 * Math.sin(z * 0.0081 - x * 0.0032)
+        + 1.1 * Math.sin((x + z) * 0.013 + 0.7)
+      // 到轨道中心线的最近距离：采样步长 6，够密又不会太慢
+      let d2 = Infinity
+      for (let i = 0; i < n; i += 6) {
+        const dx = P[i][0] - x
+        const dz = P[i][2] - z
+        const q = dx * dx + dz * dz
+        if (q < d2) d2 = q
+      }
+      const d = Math.sqrt(d2)
+      // 12m 内完全压平，之后平滑抬升到完整起伏
+      const t = clamp((d - 12) / 34, 0, 1)
+      return base * t * t * (3 - 2 * t)
+    }
+
     /* ---------- 地面（草地） ---------- */
     const ground = new Builder()
-    const GN = 64
+    const GN = 80
     // 地面铺到远山外一点点就够：铺太远的话最外圈会被雾洗成一条发白的「透明带」，
     // 而地面边缘又正好被远山挡住。
     const RG = R * 1.15
     const gs = (2 * RG) / GN
     const up = [0, 1, 0]
     const GRASS = hex('#74a65a')
+    const H = []
     const gcol = []
     for (let j = 0; j <= GN; j++) {
       for (let i = 0; i <= GN; i++) {
         const x = cx - RG + i * gs
         const z = cz - RG + j * gs
-        // 平滑起伏的深浅（不要随机噪点，否则一格一格的方块很明显）
+        H.push(gh(x, z))
+        // 坡地深浅：坡面朝光的一侧稍亮
         const v = 0.94 + 0.05 * Math.sin(x * 0.012 + Math.sin(z * 0.008) * 1.6) + 0.04 * Math.sin(z * 0.02 + x * 0.005)
         gcol.push([GRASS[0] * v, GRASS[1] * (v * 0.97 + 0.03), GRASS[2] * v])
       }
+    }
+    // 逐顶点法线用中心差分求，起伏地面才有正确的明暗
+    const gnorm = (i, j) => {
+      const x0 = Math.max(0, i - 1), x1 = Math.min(GN, i + 1)
+      const z0 = Math.max(0, j - 1), z1 = Math.min(GN, j + 1)
+      return norm([H[j * (GN + 1) + x0] - H[j * (GN + 1) + x1], 2 * gs, H[z0 * (GN + 1) + i] - H[z1 * (GN + 1) + i]])
     }
     for (let j = 0; j < GN; j++) {
       for (let i = 0; i < GN; i++) {
         const x = cx - RG + i * gs
         const z = cz - RG + j * gs
         const k = j * (GN + 1) + i
-        const a = [x, 0, z]
-        const b = [x, 0, z + gs]
-        const c = [x + gs, 0, z + gs]
-        const d = [x + gs, 0, z]
+        const a = [x, H[k], z]
+        const b = [x, H[k + GN + 1], z + gs]
+        const c = [x + gs, H[k + GN + 2], z + gs]
+        const d = [x + gs, H[k + 1], z]
         const uvs = [
           // 6 米一循环：2K 贴图的草叶细节在这个尺度下不会糊成一片
           [x / 6, z / 6], [x / 6, (z + gs) / 6],
           [(x + gs) / 6, (z + gs) / 6], [(x + gs) / 6, z / 6],
         ]
-        ground.tri(a, b, c, [gcol[k], gcol[k + GN + 1], gcol[k + GN + 2]], up, [uvs[0], uvs[1], uvs[2]])
-        ground.tri(a, c, d, [gcol[k], gcol[k + GN + 2], gcol[k + 1]], up, [uvs[0], uvs[2], uvs[3]])
+        const n0 = gnorm(i, j), n1 = gnorm(i, j + 1), n2 = gnorm(i + 1, j + 1), n3 = gnorm(i + 1, j)
+        ground.tri(a, b, c, [gcol[k], gcol[k + GN + 1], gcol[k + GN + 2]], [n0, n1, n2], [uvs[0], uvs[1], uvs[2]])
+        ground.tri(a, c, d, [gcol[k], gcol[k + GN + 2], gcol[k + 1]], [n0, n2, n3], [uvs[0], uvs[2], uvs[3]])
       }
     }
     const groundMesh = new THREE.Mesh(ground.geometry(), this.mats.ground)
@@ -592,8 +666,9 @@ export class Scene3D {
       }
       return false
     }
+    const treeCount = this.quality === 'low' ? 140 : this.quality === 'mid' ? 220 : 320
     let placed = 0
-    for (let tries = 0; placed < 320 && tries < 5000; tries++) {
+    for (let tries = 0; placed < treeCount && tries < 5000; tries++) {
       const ang = Math.random() * Math.PI * 2
       const rr = Math.sqrt(Math.random()) * R * 0.92
       const x = cx + Math.cos(ang) * rr
@@ -608,12 +683,13 @@ export class Scene3D {
       const minD = 7 + h * 0.28
       if (near(x, z, minD * minD)) continue
       placed++
+      const gy = gh(x, z)
       const r = h * (0.16 + Math.random() * 0.08)
       const trunkR = 0.13 + h * 0.013
       const trunkH = 1.1 + h * 0.16
-      trunkB.box([x, trunkH / 2, z], [trunkR, 0, 0], [0, trunkH / 2, 0], [0, 0, trunkR], null, 1)
+      trunkB.box([x, gy + trunkH / 2, z], [trunkR, 0, 0], [0, trunkH / 2, 0], [0, 0, trunkR], null, 1)
       treeSpots.push({
-        x, z, h, r, trunkH,
+        x, z, gy, h, r, trunkH,
         broad: Math.random() < 0.5,
         rot: Math.random() * Math.PI,
         cards: 3 + Math.floor(Math.random() * 3),      // 每层 3~5 片，绕一圈
@@ -631,14 +707,16 @@ export class Scene3D {
       const z = p[2] + Math.sin(a) * d
       if (Math.random() < 0.24) {
         const s = 0.07 + Math.random() * 0.16
+        const gy = gh(x, z)
         const rock = hex(['#6d6459', '#7a6f61', '#5b554c'][Math.floor(Math.random() * 3)])
-        decorB.box([x, s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
+        decorB.box([x, gy + s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
       } else {
         const c = hex(flowerCols[Math.floor(Math.random() * flowerCols.length)])
         const s = 0.04 + Math.random() * 0.05
+        const gy = gh(x, z) + 0.07
         decorB.quad(
-          [x - s, 0.07, z], [x + s, 0.07, z],
-          [x + s, 0.07, z + s], [x - s, 0.07, z + s],
+          [x - s, gy, z], [x + s, gy, z],
+          [x + s, gy, z + s], [x - s, gy, z + s],
           c, [[0, 0], [1, 0], [1, 1], [0, 1]]
         )
       }
@@ -680,7 +758,7 @@ export class Scene3D {
           const taper = t.broad
             ? 0.78 + 0.34 * Math.sin(f * Math.PI)
             : 1.12 - f * 0.82
-          const y = t.trunkH + f * t.h * (t.broad ? 1.15 : 1.0)
+          const y = t.gy + t.trunkH + f * t.h * (t.broad ? 1.15 : 1.0)
           for (let c = 0; c < t.cards; c++) {
             const a = t.rot + (c / t.cards) * Math.PI + L * 0.4
             const jitter = 0.85 + Math.random() * 0.3
@@ -799,6 +877,35 @@ export class Scene3D {
       const e = P[n - 1]
       const te = T[n - 1]
       bufferB.box(add(e, mul(te, 0.8)), mul(te, 0.12), mul(U[n - 1], 0.3), mul(B[n - 1], 0.68), null, 1)
+
+      // 站台游客：几个彩色低模人形，全部合并进一个顶点色 mesh（1 个 draw call）
+      const crowdB = new Builder()
+      const shirts = ['#e8624a', '#3f8fd0', '#f2b134', '#6fb35a', '#9b6bd0', '#e87fa6']
+      const skins = ['#e8b98c', '#c98d63', '#f0cda8', '#8d5a3c']
+      const rnd = (a, b) => a + Math.random() * (b - a)
+      for (let k = 0; k < 7; k++) {
+        // 沿站台侧边散开，站在地板上（地板中心 fl、半宽 B 方向约 0.95m）
+        const dt = rnd(-1.4, 1.4)
+        const db = (k % 2 ? 1 : -1) * rnd(0.55, 0.85)
+        const pos = add(fl, add(mul(t, dt), mul(b, db)))
+        const groundY = gh(pos[0], pos[2])
+        const foot = Math.max(groundY, fl[1] - 0.88)
+        const shirt = hex(shirts[Math.floor(Math.random() * shirts.length)])
+        const skin = hex(skins[Math.floor(Math.random() * skins.length)])
+        const pants = hex('#39424e')
+        const hat = Math.random() < 0.5 ? hex('#f3ead3') : null
+        // 腿
+        for (const s of [-0.11, 0.11]) {
+          crowdB.box([pos[0] + b[0] * s, foot + 0.34, pos[2] + b[2] * s], [0.09, 0, 0], [0, 0.34, 0], [0, 0, 0.09], pants, 1)
+        }
+        // 身体
+        crowdB.box([pos[0], foot + 0.82, pos[2]], [0.2, 0, 0], [0, 0.3, 0], [0, 0, 0.14], shirt, 1)
+        // 头
+        crowdB.box([pos[0], foot + 1.24, pos[2]], [0.13, 0, 0], [0, 0.13, 0], [0, 0, 0.13], skin, 1)
+        // 帽子
+        if (hat) crowdB.box([pos[0], foot + 1.39, pos[2]], [0.15, 0, 0], [0, 0.05, 0], [0, 0, 0.15], hat, 1)
+      }
+      this._crowdB = crowdB
     }
 
     const addMesh = (builder, mat, key, opts = {}) => {
@@ -818,6 +925,10 @@ export class Scene3D {
     addMesh(platPostB, this.mats.platformPost, 'platformPosts', { cast: true })
     addMesh(platFloorB, this.mats.platformFloor, 'platformFloor', { recv: true })
     addMesh(bufferB, this.mats.buffer, 'buffer', { cast: true })
+    if (this._crowdB) {
+      addMesh(this._crowdB, this.mats.crowd, 'crowd', { cast: true })
+      this._crowdB = null
+    }
 
     /* ---------- 支柱 ---------- */
     const postB = new Builder()
@@ -825,36 +936,69 @@ export class Scene3D {
     for (let i = 4; i < n - 4; i += 14) {
       const p = sub(P[i], mul(U[i], 0.45))
       if (U[i][1] < 0.55 || p[1] < 1.3) continue
-      postB.box([p[0], p[1] / 2, p[2]], [0.17, 0, 0], [0, p[1] / 2, 0], [0, 0, 0.17], null, 1)
-      baseB.box([p[0], 0.15, p[2]], [0.5, 0, 0], [0, 0.15, 0], [0, 0, 0.5], null, 1)
+      const gy = gh(p[0], p[2])
+      const hh = p[1] - gy
+      if (hh < 0.4) continue
+      postB.box([p[0], gy + hh / 2, p[2]], [0.17, 0, 0], [0, hh / 2, 0], [0, 0, 0.17], null, 1)
+      baseB.box([p[0], gy + 0.15, p[2]], [0.5, 0, 0], [0, 0.15, 0], [0, 0, 0.5], null, 1)
     }
     addMesh(postB, this.mats.steel, 'posts', { cast: true })
     addMesh(baseB, this.mats.concrete, 'postBases', { recv: true })
 
-    /* ---------- 车头 ---------- */
-    const carBodyB = new Builder()
-    const carDarkB = new Builder()
-    const carLightB = new Builder()
-    carBodyB.box([0, 0.24, 0], [0.64, 0, 0], [0, 0.19, 0], [0, 0, 0.44], null, 1)
-    carBodyB.box([0.73, 0.2, 0], [0.13, 0, 0], [0, 0.13, 0], [0, 0, 0.37], null, 1)
-    carBodyB.box([0, 0.43, 0.43], [0.64, 0, 0], [0, 0.035, 0], [0, 0, 0.025], null, 1)
-    carBodyB.box([0, 0.43, -0.43], [0.64, 0, 0], [0, 0.035, 0], [0, 0, 0.025], null, 1)
-    carDarkB.box([0.39, 0.56, 0], [0.025, 0, 0], [0, 0.025, 0], [0, 0, 0.27], null, 1)
-    carDarkB.box([0.39, 0.49, 0.26], [0.02, 0, 0], [0, 0.07, 0], [0, 0, 0.02], null, 1)
-    carDarkB.box([0.39, 0.49, -0.26], [0.02, 0, 0], [0, 0.07, 0], [0, 0, 0.02], null, 1)
-    carLightB.box([0.81, 0.24, 0.24], [0.03, 0, 0], [0, 0.045, 0], [0, 0, 0.065], null, 1)
-    carLightB.box([0.81, 0.24, -0.24], [0.03, 0, 0], [0, 0.045, 0], [0, 0, 0.065], null, 1)
-
-    const carGroup = new THREE.Group()
-    for (const [bld, mat] of [[carBodyB, this.mats.carBody], [carDarkB, this.mats.carDark], [carLightB, this.mats.carLight]]) {
-      const m = new THREE.Mesh(bld.geometry(), mat)
-      m.frustumCulled = false
-      m.receiveShadow = true
-      carGroup.add(m)
+    /* ---------- 列车：车头 + 两节车厢，程序化建模，零加载成本 ---------- */
+    const makeCar = (nose) => {
+      const body = new Builder()
+      const dark = new Builder()
+      const light = new Builder()
+      const glass = new Builder()
+      // 底盘与主体
+      body.box([0, 0.26, 0], [0.62, 0, 0], [0.18, 0, 0], [0, 0, 0.46], null, 1)
+      body.box([-0.58, 0.3, 0], [0.06, 0, 0], [0.14, 0, 0], [0, 0, 0.44], null, 1)
+      // 车头用两段收窄的斜面做出流线型（车厢段则是个平顶盒）
+      if (nose) {
+        body.box([0.62, 0.28, 0], [0.14, 0, 0], [0.11, 0, 0], [0, 0, 0.42], null, 1)
+        body.box([0.78, 0.24, 0], [0.1, 0, 0], [0.06, 0, 0], [0, 0, 0.34], null, 1)
+      } else {
+        body.box([0.58, 0.3, 0], [0.06, 0, 0], [0.14, 0, 0], [0, 0, 0.44], null, 1)
+      }
+      // 顶部两层装饰边条
+      dark.box([-0.05, 0.44, 0.475], [0.6, 0, 0], [0.03, 0, 0], [0, 0, 0.02], null, 1)
+      dark.box([-0.05, 0.44, -0.475], [0.6, 0, 0], [0.03, 0, 0], [0, 0, 0.02], null, 1)
+      // 侧面一排车窗（深色玻璃，比整块车头更真实）
+      const winColor = null
+      for (const s of [-1, 1]) {
+        for (const wx of [-0.34, -0.02, 0.3]) {
+          if (nose && wx > 0.2) continue
+          glass.box([wx, 0.34, s * 0.465], [0.11, 0, 0], [0.075, 0, 0], [0, 0, 0.012], winColor, 1)
+        }
+      }
+      // 车头挡风玻璃与车灯
+      if (nose) {
+        glass.box([0.66, 0.36, 0], [0.02, 0, 0], [0.09, 0, 0], [0, 0, 0.3], null, 1)
+        for (const s of [-1, 1]) {
+          light.box([0.87, 0.24, s * 0.24], [0.03, 0, 0], [0.05, 0, 0], [0, 0, 0.07], null, 1)
+        }
+      }
+      const g = new THREE.Group()
+      for (const [bld, mat] of [[body, this.mats.carBody], [glass, this.mats.carGlass], [dark, this.mats.carDark], [light, this.mats.carLight]]) {
+        const m = new THREE.Mesh(bld.geometry(), mat)
+        m.frustumCulled = false
+        m.castShadow = true
+        m.receiveShadow = true
+        g.add(m)
+      }
+      g.frustumCulled = false
+      return g
     }
-    carGroup.frustumCulled = false
-    scene.add(carGroup)
-    this.car = carGroup
+
+    const train = new THREE.Group()
+    const nose = makeCar(true)
+    const car2 = makeCar(false)
+    const car3 = makeCar(false)
+    train.add(nose, car2, car3)
+    train.userData.cars = [nose, car2, car3]
+    scene.add(train)
+    this.car = train
     this.setShow({ rails: true, posts: true })
 
     // 阴影范围贴着轨道走（铺满整个世界的话 2K 阴影图会糊成一片）
@@ -897,7 +1041,7 @@ export class Scene3D {
     const c = this.camAt(s)
     const ahead = this.camAt(Math.min(len, s + 2))
     const tt = performance.now() / 1000
-    const shake = v > 14 ? Math.min(0.035, (v - 14) * 0.0016) : 0
+    const shake = !this.reduceMotion && v > 14 ? Math.min(0.035, (v - 14) * 0.0016) : 0
     const q = eng.ride && eng.mode === 'ride' ? clamp((eng.ride.held - 0.2) / 1.7, 0, 1) : 1
     const k = 1 - q * q * (3 - 2 * q)
     const eye = add(
@@ -915,12 +1059,12 @@ export class Scene3D {
 
     // 弯道侧倾：切向变化投影到侧向轴，让身体像真车一样往弯心倒
     const turn = dot(sub(ahead.T, c.T), c.B)
-    const targetRoll = clamp(turn * 2.4, -0.16, 0.16)
+    const targetRoll = this.reduceMotion ? 0 : clamp(turn * 2.4, -0.16, 0.16)
     this.roll += (targetRoll - this.roll) * 0.09
     this.camera.rotateZ(this.roll)
 
     // 速度越快视野越广（真实第一人称的隧道感），渐变避免跳变
-    const targetFov = 68 + clamp(v * 0.32, 0, 17)
+    const targetFov = 68 + (this.reduceMotion ? 0 : clamp(v * 0.32, 0, 17))
     if (Math.abs(this.camera.fov - targetFov) > 0.15) {
       this.camera.fov += (targetFov - this.camera.fov) * 0.08
       this.camera.updateProjectionMatrix()
@@ -931,18 +1075,20 @@ export class Scene3D {
     }
 
     if (this.car) {
-      const m = new THREE.Matrix4()
-      m.makeBasis(
-        new THREE.Vector3(c.T[0], c.T[1], c.T[2]),
-        new THREE.Vector3(c.U[0], c.U[1], c.U[2]),
-        new THREE.Vector3(c.B[0], c.B[1], c.B[2])
-      )
-      this.car.position.set(c.P[0], c.P[1], c.P[2])
-      this.car.quaternion.setFromRotationMatrix(m)
+      const cars = this.car.userData.cars || [this.car]
+      const gaps = [0, 2.9, 5.8]
+      const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2])
+      for (let ci = 0; ci < cars.length; ci++) {
+        // 每节车厢落在轨道更靠后的位置，转弯时自然形成跟随弧线
+        const cc = gaps[ci] ? this.camAt(Math.max(0, s - gaps[ci])) : c
+        const m = new THREE.Matrix4().makeBasis(v3(cc.T), v3(cc.U), v3(cc.B))
+        cars[ci].position.set(cc.P[0], cc.P[1], cc.P[2])
+        cars[ci].quaternion.setFromRotationMatrix(m)
+      }
     }
 
     // 径向模糊随速度上升；composer 不可用时退回直接渲染
-    if (this.blurPass) this.blurPass.uniforms.amount.value = clamp((v - 10) / 30, 0, 1) * 0.075
+    if (this.blurPass) this.blurPass.uniforms.amount.value = this.reduceMotion ? 0 : clamp((v - 10) / 30, 0, 1) * 0.075
     if (this.composer) this.composer.render()
     else this.renderer.render(this.scene, this.camera)
   }

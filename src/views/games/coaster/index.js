@@ -18,11 +18,13 @@ import {
   decode,
   encode,
   plen,
+  sample,
 } from './geometry'
 import { HOLD, newRide, stepRideBy } from './ride'
 import { Scene2D } from './scene2d'
 import { Scene3D } from './scene3d'
 import { AudioKit } from './audio'
+import { track as trackEvent, recordRide, bestOf, saveTrack } from './store'
 
 export class CoasterEngine {
   constructor(opts = {}) {
@@ -58,6 +60,7 @@ export class CoasterEngine {
     this.showMini = true
     this.showRails = true
     this.showPosts = true
+    this.timeOfDay = 'day'
     this.clickT = 0
     this.last = 0
     this.raf = 0
@@ -158,6 +161,7 @@ export class CoasterEngine {
     this.codeKey = 't'
     this.loadCode(this.code, false, UNIT, c[0])
     this.baseView = { ...this.view }
+    trackEvent('draw_complete')
     this.enterReady()
   }
 
@@ -245,6 +249,9 @@ export class CoasterEngine {
 
   startRide() {
     if (!this.track) return
+    trackEvent('ride_start')
+    this.rideStartAt = performance.now()
+    this.peakSpeed = 0
     this.audio.init()
     if (this.baseView && !this.fitted) {
       this.view = { ...this.baseView }
@@ -268,6 +275,15 @@ export class CoasterEngine {
     if (this.mode !== 'ride') return
     this.mode = 'done'
     this.audio.brake()
+    trackEvent('ride_finish')
+    if (this.code) {
+      this.lastResult = recordRide(this.code, {
+        len: Math.round(this.track.len),
+        time: (performance.now() - (this.rideStartAt || performance.now())) / 1000,
+        topSpeed: Math.round(this.peakSpeed || 0),
+        finished: true,
+      })
+    }
     this.later(() => {
       if (this.mode === 'done') {
         this.emit()
@@ -327,6 +343,12 @@ export class CoasterEngine {
     return `${window.location.origin}${window.location.pathname}#${this.codeKey}=${this.code}`
   }
 
+  /** 收藏当前轨道到本地作品库 */
+  saveToLibrary(name = '') {
+    if (!this.code) return null
+    return saveTrack({ code: this.code, codeKey: this.codeKey, name, len: Math.round(this.track?.len || 0) })
+  }
+
   /* ---------- 显示开关 ---------- */
   setMini(on) {
     this.showMini = on
@@ -347,6 +369,12 @@ export class CoasterEngine {
 
   setSound(on) {
     this.audio.setEnabled(on)
+    this.emit()
+  }
+
+  setTimeOfDay(mode) {
+    this.timeOfDay = mode === 'dusk' ? 'dusk' : 'day'
+    this.scene3d.setTimeOfDay(this.timeOfDay)
     this.emit()
   }
 
@@ -430,8 +458,10 @@ export class CoasterEngine {
       showRails: this.showRails,
       showPosts: this.showPosts,
       soundOn: this.audio.enabled,
+      timeOfDay: this.timeOfDay,
       trackLen: this.track ? Math.round(this.track.len) : 0,
       shareUrl: this.shareUrl(),
+      best: this.code ? bestOf(this.code) : null,
     }
   }
 
@@ -447,11 +477,17 @@ export class CoasterEngine {
       if (this.mode === 'ride' && this.ride) {
         stepRideBy(this.ride, this.track, dt, () => this.audio.release())
         this.audio.wind(this.ride.ended ? 0 : this.ride.v)
+        if (this.ride.v > (this.peakSpeed || 0)) this.peakSpeed = this.ride.v
         // 速度线不需要每帧更新，80ms 一次足够跟手也不会让 Vue 频繁刷新
         this.speedTick -= dt
         if (this.speedTick <= 0) {
           this.speedTick = 0.08
           this.onSpeed(this.ride.ended ? 0 : this.ride.v)
+          // 空间音频：水平曲率决定左右声像，隧道/谷底（低处+急弯）带一点回声
+          const p = sample(this.track, this.ride.s)
+          const pan = Math.max(-1, Math.min(1, (p.kx || 0) * 3.2))
+          const low = Math.max(0, Math.min(1, (this.groundY - p.y) / 22))
+          this.audio.setSpace({ pan, echo: low * 0.5 + Math.min(1, Math.abs(p.kx || 0) * 2) * 0.3 })
         }
         if (this.ride.lift) {
           this.clickT -= dt
@@ -462,10 +498,12 @@ export class CoasterEngine {
         }
         if (this.ride.ended) {
           this.audio.wind(0)
+          this.audio.setSpace({ pan: 0, echo: 0 })
           this.finishRide()
         }
       } else {
         this.audio.wind(0)
+        this.audio.setSpace({ pan: 0, echo: 0 })
       }
     }
     if (this.pov3d && this.track) {
