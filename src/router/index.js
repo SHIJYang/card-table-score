@@ -1,6 +1,44 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import Home from '../views/Home.vue'
 
+// 所有可开关页面：路由只挂一个同步占位组件，真实组件由 App.vue 按开关按需加载。
+// vue-router 5 在导航阶段就会解析路由组件；如果把懒加载函数挂在路由上，
+// 被关闭的页面也会被下载代码块。统一占位后，开/关由 App.vue 一处控制。
+const ToggleablePlaceholder = { name: 'ToggleablePlaceholder', render: () => null }
+
+// 所有可开关页面的真实组件加载器：App.vue 按需渲染、空闲预取共用这一份
+export const pageLoaders = {
+    '/gomoku': () => import('../views/games/GomokuGame.vue'),
+    '/2048': () => import('../views/games/Game2048.vue'),
+    '/yang': () => import('../views/games/YangGame.vue'),
+    '/score': () => import('../views/games/ScoreSystem.vue'),
+    '/live': () => import('../views/games/Live.vue'),
+    '/dog': () => import('../views/games/Dog.vue'),
+    '/music': () => import('../views/games/Music.vue'),
+    '/trees': () => import('../views/games/Trees.vue'),
+    '/coaster': () => import('../views/games/DoodleCoaster.vue'),
+    '/linerider': () => import('../views/games/LineRider.vue'),
+    '/pixel-stack': () => import('../views/games/PixelStack.vue'),
+    '/harbor': () => import('../views/games/JellyHarbor.vue'),
+    '/snake': () => import('../views/unused/SnakeGame.vue'),
+    '/go': () => import('../views/unused/PunigoGame.vue'),
+    '/shop': () => import('../views/unused/ShopGame.vue'),
+    '/try': () => import('../views/unused/Try.vue'),
+    '/people': () => import('../views/unused/People.vue'),
+    '/player': () => import('../views/unused/Player.vue'),
+    '/spindou': () => import('../views/unused/Spindou.vue'),
+    '/garden': () => import('../views/unused/Garden.vue'),
+    '/vrview': () => import('../views/unused/VrView.vue'),
+}
+
+// 生成一条「可开关」路由：component 恒为同步占位，语义与开关放在 meta 上
+const toggleableRoute = (path, name, navKey, extra = {}) => ({
+    path,
+    name,
+    component: ToggleablePlaceholder,
+    meta: { toggleable: true, navKey, ...extra }
+})
+
 const routes = [
     // ===== 首页 =====
     {
@@ -9,69 +47,17 @@ const routes = [
         component: Home
     },
 
-    // ===== 游戏（导航「游戏」栏下，已启用） =====
-    {
-        path: '/gomoku',
-        name: 'Gomoku',
-        component: () => import('../views/games/GomokuGame.vue')
-    },
-    {
-        path: '/2048',
-        name: 'Game2048',
-        component: () => import('../views/games/Game2048.vue')
-    },
-    {
-        path: '/yang',
-        name: 'Yang',
-        component: () => import('../views/games/YangGame.vue')
-    },
-    {
-        path: '/score',
-        name: 'Score',
-        component: () => import('../views/games/ScoreSystem.vue')
-    },
-    {
-        path: '/live',
-        name: 'Love',
-        component: () => import('../views/games/Live.vue')
-    },
-    {
-        path: '/dog',
-        name: 'Dog',
-        component: () => import('../views/games/Dog.vue')
-    },
-    {
-        path: '/music',
-        name: 'Music',
-        component: () => import('../views/games/Music.vue')
-    },
-    {
-        path: '/trees',
-        name: 'Trees',
-        component: () => import('../views/games/Trees.vue')
-    },
-    {
-        path: '/coaster',
-        name: 'Coaster',
-        component: () => import('../views/games/DoodleCoaster.vue')
-    },
-    {
-        path: '/linerider',
-        name: 'LineRider',
-        component: () => import('../views/games/LineRider.vue')
-    },
-    {
-        path: '/pixel-stack',
-        name: 'PixelStack',
-        component: () => import('../views/games/PixelStack.vue')
-    },
-    {
-        path: '/harbor',
-        name: 'JellyHarbor',
-        component: () => import('../views/games/JellyHarbor.vue')
-    },
+    // ===== 游戏（默认开启；dog 原菜单未列出） =====
+    toggleableRoute('/score', 'Score', 'score'),
+    toggleableRoute('/gomoku', 'Gomoku', 'gomoku'),
+    toggleableRoute('/2048', 'Game2048', '2048'),
+    toggleableRoute('/trees', 'Trees', 'christmasTree'),
+    toggleableRoute('/live', 'Love', 'live'),
+    toggleableRoute('/coaster', 'Coaster', 'coaster'),
+    toggleableRoute('/linerider', 'LineRider', 'lineRider'),
+    
 
-    // ===== 设置（导航「设置」栏下，已启用） =====
+    // ===== 设置（导航「设置」栏下，始终可用） =====
     {
         path: '/sets/picture',
         name: 'Picture',
@@ -83,32 +69,57 @@ const routes = [
         component: () => import('../views/sets/Habits.vue')
     },
 
-    // ===== 暂未使用：页面在 src/views/unused/，路由保留注释以便随时恢复 =====
-    // { path: '/snake', name: 'Snake', component: () => import('../views/unused/SnakeGame.vue') },
-    // { path: '/go', name: 'Go', component: () => import('../views/unused/PunigoGame.vue') },
-    // { path: '/shop', name: 'Shop', component: () => import('../views/unused/ShopGame.vue') },
-    // { path: '/try', name: 'Try', component: () => import('../views/unused/Try.vue') },
-    // { path: '/people', name: 'People', component: () => import('../views/unused/People.vue') },
-    // { path: '/player', name: 'Player', component: () => import('../views/unused/Player.vue') },
-    // { path: '/spindou', name: 'Spindou', component: () => import('../views/unused/Spindou.vue') },
-    // { path: '/garden', name: 'Garden', component: () => import('../views/unused/Garden.vue') },
-    // { path: '/vrview', name: 'VrView', component: () => import('../views/unused/VrView.vue') },
+    // ===== 曾注销的页面：默认关闭，开启前不下载代码块 =====
+    toggleableRoute('/dog', 'Dog', 'dog', { inMenu: false,defaultEnabled: false, legacy: true  }),
+    toggleableRoute('/pixel-stack', 'PixelStack', 'pixelStack', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/harbor', 'JellyHarbor', 'jellyHarbor', { defaultEnabled: false, legacy: true }),
+     toggleableRoute('/music', 'Music', 'music', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/yang', 'Yang', 'yang', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/snake', 'Snake', 'snake', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/go', 'Go', 'go', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/shop', 'Shop', 'shop', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/try', 'Try', 'try', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/people', 'People', 'people', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/player', 'Player', 'player', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/spindou', 'Spindou', 'spindou', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/garden', 'Garden', 'garden', { defaultEnabled: false, legacy: true }),
+    toggleableRoute('/vrview', 'VrView', 'vrview', { defaultEnabled: false, legacy: true }),
 
     // 旧路径兼容重定向
     { path: '/img', redirect: '/sets/picture' },
 ]
+
+// 从路由派生「可开关页面」单一数据源：设置页开关、顶栏菜单、渲染拦截共用这份。
+// inMenu 标记该页是否在顶栏游戏下拉里显示（dog 有路由但原菜单未列出）。
+// defaultEnabled 直接取路由 meta：曾注销页面写了 false，其余默认开启。
+const MENU_ORDER = ['/score', '/gomoku', '/2048', '/yang', '/trees', '/music',
+    '/live', '/coaster', '/linerider', '/pixel-stack', '/harbor', '/dog',
+    '/snake', '/go', '/shop', '/try', '/people', '/player', '/spindou', '/garden', '/vrview']
+
+const menuOrder = (path) => {
+    const i = MENU_ORDER.indexOf(path)
+    return i < 0 ? MENU_ORDER.length : i
+}
+
+export const toggleablePages = routes
+    .filter(r => r.meta?.toggleable)
+    .map(r => ({
+        path: r.path,
+        navKey: r.meta.navKey,
+        inMenu: r.meta.inMenu !== false,
+        defaultEnabled: r.meta.defaultEnabled !== false,
+        legacy: r.meta.legacy === true
+    }))
+    .sort((a, b) => menuOrder(a.path) - menuOrder(b.path))
 
 const router = createRouter({
     history: createWebHistory(),
     routes
 })
 
-// ========== 空闲预取其它路由模块 ==========
-// 首屏渲染完成后，在浏览器空闲时预取其余路由的 chunk，
-// 避免第一次点击某个路由时才开始下载代码，出现“点了没反应/第一次失效”的体验。
-const lazyRouteLoaders = routes
-    .map(route => route.component)
-    .filter(component => typeof component === 'function')
+// ========== 空闲预取已开启页面的模块 ==========
+// 首屏渲染完成后预取已开启页面的 chunk，避免第一次点击才下载。
+// 被关闭的页面（含默认关闭的注销页）不预取；真实组件均由 App.vue 渲染。
 
 const PREFETCH_CONCURRENCY = 2
 let prefetchStarted = false
@@ -121,16 +132,18 @@ function scheduleIdle(callback) {
     }
 }
 
-export function prefetchRouteModules() {
+export function prefetchRouteModules(isEnabled = () => true) {
     if (prefetchStarted) return
     prefetchStarted = true
 
     // 省流量/弱网环境下不预取
     const connection = navigator.connection
     if (connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return
-    if (!lazyRouteLoaders.length) return
 
-    const queue = [...lazyRouteLoaders]
+    const queue = Object.keys(pageLoaders)
+        .filter((path) => isEnabled(path))
+        .map((path) => pageLoaders[path])
+    if (!queue.length) return
 
     const worker = () => {
         const loader = queue.shift()

@@ -3,23 +3,66 @@
     <div id="app">
       <Topnav />
       <div class="page-content">
-        <router-view />
+        <!-- 页面开关：被关闭的页面留在当前 URL，显示说明页而非真实组件 -->
+        <PageDisabled
+          v-if="disabledPage"
+          :page-name="disabledPage.name"
+          @enable="enableCurrentPage"
+          @home="goHome"
+        />
+        <!-- 可开关页面：真实组件统一由开关决定加载，关闭时不下载代码块 -->
+        <component v-else-if="activePageComponent" :is="activePageComponent" />
+        <router-view v-else />
       </div>
     </div>
   </el-config-provider>
 </template>
 
 <script setup>
-import { computed, watch, onMounted, onUnmounted } from 'vue'
+import { computed, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useSettingsStore } from '@/store'
 import { useI18n } from 'vue-i18n'
+import { toggleablePages, pageLoaders } from './router/index.js'
+import PageDisabled from './components/PageDisabled.vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import enUs from 'element-plus/es/locale/lang/en'
 import Topnav from './views/topnav/TopNav.vue'
 import { applyTheme, themes } from './theme/index.js'
 import { getBackgroundMusicManager } from './utils/audio/backgroundMusicManager.js'
 const settingsStore = useSettingsStore()
-const { locale } = useI18n()
+const route = useRoute()
+const router = useRouter()
+const { locale, t } = useI18n()
+
+// 当前路由被关闭时，构造说明页需要的信息（URL 保持不变）
+const disabledPage = computed(() => {
+  const meta = toggleablePages.find((p) => p.path === route.path)
+  if (!meta || settingsStore.isPageEnabled(route.path)) return null
+  return { path: route.path, name: t(`nav.${meta.navKey}`) }
+})
+
+// 所有可开关页面的真实组件都由这里按开关加载；缓存异步组件避免反复挂载
+const pageComponentCache = new Map()
+const activePageComponent = computed(() => {
+  const meta = toggleablePages.find((p) => p.path === route.path)
+  if (!meta || !settingsStore.isPageEnabled(route.path)) return null
+  const loader = pageLoaders[route.path]
+  if (!loader) return null
+  if (!pageComponentCache.has(route.path)) {
+    pageComponentCache.set(route.path, defineAsyncComponent(loader))
+  }
+  return pageComponentCache.get(route.path)
+})
+
+function enableCurrentPage() {
+  if (!disabledPage.value) return
+  settingsStore.setPageEnabled(disabledPage.value.path, true)
+}
+
+function goHome() {
+  router.push('/')
+}
 const bgmManager = getBackgroundMusicManager()
 
 // Element Plus 内置文案跟随应用语言

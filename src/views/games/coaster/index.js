@@ -24,7 +24,7 @@ import { HOLD, newRide, stepRideBy } from './ride'
 import { Scene2D } from './scene2d'
 import { Scene3D } from './scene3d'
 import { AudioKit } from './audio'
-import { track as trackEvent, recordRide, bestOf, saveTrack } from './store'
+import { track as trackEvent } from './store'
 
 export class CoasterEngine {
   constructor(opts = {}) {
@@ -250,8 +250,6 @@ export class CoasterEngine {
   startRide() {
     if (!this.track) return
     trackEvent('ride_start')
-    this.rideStartAt = performance.now()
-    this.peakSpeed = 0
     this.audio.init()
     if (this.baseView && !this.fitted) {
       this.view = { ...this.baseView }
@@ -276,14 +274,6 @@ export class CoasterEngine {
     this.mode = 'done'
     this.audio.brake()
     trackEvent('ride_finish')
-    if (this.code) {
-      this.lastResult = recordRide(this.code, {
-        len: Math.round(this.track.len),
-        time: (performance.now() - (this.rideStartAt || performance.now())) / 1000,
-        topSpeed: Math.round(this.peakSpeed || 0),
-        finished: true,
-      })
-    }
     this.later(() => {
       if (this.mode === 'done') {
         this.emit()
@@ -341,12 +331,6 @@ export class CoasterEngine {
   shareUrl() {
     if (!this.code) return ''
     return `${window.location.origin}${window.location.pathname}#${this.codeKey}=${this.code}`
-  }
-
-  /** 收藏当前轨道到本地作品库 */
-  saveToLibrary(name = '') {
-    if (!this.code) return null
-    return saveTrack({ code: this.code, codeKey: this.codeKey, name, len: Math.round(this.track?.len || 0) })
   }
 
   /* ---------- 显示开关 ---------- */
@@ -461,7 +445,6 @@ export class CoasterEngine {
       timeOfDay: this.timeOfDay,
       trackLen: this.track ? Math.round(this.track.len) : 0,
       shareUrl: this.shareUrl(),
-      best: this.code ? bestOf(this.code) : null,
     }
   }
 
@@ -477,7 +460,6 @@ export class CoasterEngine {
       if (this.mode === 'ride' && this.ride) {
         stepRideBy(this.ride, this.track, dt, () => this.audio.release())
         this.audio.wind(this.ride.ended ? 0 : this.ride.v)
-        if (this.ride.v > (this.peakSpeed || 0)) this.peakSpeed = this.ride.v
         // 速度线不需要每帧更新，80ms 一次足够跟手也不会让 Vue 频繁刷新
         this.speedTick -= dt
         if (this.speedTick <= 0) {

@@ -15,6 +15,7 @@ import App from './App.vue'
 import { initTheme } from './theme/index.js'
 
 import i18n from './plugins/i18n'
+import { useSettingsStore } from './store'
 
 
 // 创建应用
@@ -51,5 +52,7 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 // 挂载
 app.mount('#app')
 
-// 首屏渲染完成后，空闲时预取其它路由模块，避免首次点击路由时才下载 chunk
-prefetchRouteModules()
+// 首屏渲染完成后，空闲时预取其它路由模块，避免首次点击路由时才下载 chunk。
+// 传入页面开关判断：关闭的页面（含默认关闭的注销页面）不下载其代码块。
+const settingsStore = useSettingsStore()
+prefetchRouteModules((path) => settingsStore.isPageEnabled(path))

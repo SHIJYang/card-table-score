@@ -407,12 +407,6 @@ export class Scene3D {
     const wNor = setupTex('/textures/wooden_floor_02_nor_gl_2k.jpg', false, 1, 1)
     const wArm = setupTex('/textures/wooden_floor_02_arm_2k.jpg', false, 1, 1)
 
-    // 5. 树叶卡片（Poly Haven CC0）：照片级枝叶 + 单独 alpha，替代低模三角树冠
-    const firDiff = setupTex('/models/fir_twig_diff.jpg', true)
-    const firAlpha = setupTex('/models/fir_twig_alpha.jpg', false)
-    const broadDiff = setupTex('/models/broadleaf_diff.jpg', true)
-    const broadAlpha = setupTex('/models/broadleaf_alpha.jpg', false)
-
     this.mats = {
       // 草地：顶点色（见 build 里按世界坐标铺的绿色起伏）
       ground: new THREE.MeshStandardMaterial({
@@ -435,19 +429,11 @@ export class Scene3D {
       }),
       steel: new THREE.MeshStandardMaterial({ color: 0xb3bdc7, roughness: 0.4, metalness: 0.92 }),
       concrete: new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.95, metalness: 0.0 }),
-      treeTrunk: new THREE.MeshStandardMaterial({ color: 0x6b4a33, roughness: 0.95 }),
+      // 树：实例几何 + instanceColor，不依赖 alpha 卡片，侧看也不会变成纸片
+      treeTrunk: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }),
       foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }),
-      // alphaTest 而不是 transparent：排序稳定，也不会把后面的树洗白
-      firFoliage: new THREE.MeshStandardMaterial({
-        map: firDiff, alphaMap: firAlpha, alphaTest: 0.42,
-        roughness: 0.9, metalness: 0, side: THREE.DoubleSide,
-      }),
-      broadFoliage: new THREE.MeshStandardMaterial({
-        map: broadDiff, alphaMap: broadAlpha, alphaTest: 0.45,
-        roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
-      }),
+      crown: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0, flatShading: true }),
       decor: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
-      crowd: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }),
       // 远山用不受光照影响的材质：要不然每片山体法线不同，会出现一条条竖着的折面
       mountain: new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }),
       path: new THREE.MeshStandardMaterial({
@@ -655,8 +641,7 @@ export class Scene3D {
     scene.add(pathMesh)
     this.groups.path = pathMesh
 
-    /* ---------- 树 ---------- */
-    const trunkB = new Builder()
+    /* ---------- 树：成簇分布的参差树林 ---------- */
     const decorB = new Builder()
     const treeSpots = []
     const near = (x, z, minR2) => {
@@ -666,34 +651,46 @@ export class Scene3D {
       }
       return false
     }
-    const treeCount = this.quality === 'low' ? 140 : this.quality === 'mid' ? 220 : 320
-    let placed = 0
-    for (let tries = 0; placed < treeCount && tries < 5000; tries++) {
+    const treeCount = this.quality === 'low' ? 150 : this.quality === 'mid' ? 240 : 360
+    // 先撒簇心再围绕簇心散布，避免均匀撒点看起来像一排篱笆
+    const clusters = []
+    for (let k = 0; k < Math.ceil(treeCount / 10); k++) {
       const ang = Math.random() * Math.PI * 2
-      const rr = Math.sqrt(Math.random()) * R * 0.92
-      const x = cx + Math.cos(ang) * rr
-      const z = cz + Math.sin(ang) * rr
-      // 三档高度分布：少数参天树 + 多数中树 + 少量幼树，避免整片林子一样高
+      const rr = Math.sqrt(Math.random()) * R * 0.86
+      clusters.push({
+        x: cx + Math.cos(ang) * rr,
+        z: cz + Math.sin(ang) * rr,
+        spread: 7 + Math.random() * 13,
+      })
+    }
+    let placed = 0
+    for (let tries = 0; placed < treeCount && tries < 9000; tries++) {
+      const cl = clusters[placed % clusters.length]
+      const ang = Math.random() * Math.PI * 2
+      const rr = Math.sqrt(Math.random()) * cl.spread
+      const x = cl.x + Math.cos(ang) * rr
+      const z = cl.z + Math.sin(ang) * rr
+      if ((x - cx) ** 2 + (z - cz) ** 2 > (R * 0.95) ** 2) continue
+      // 三档高度：少数参天树 + 多数中树 + 少量幼树
       const roll = Math.random()
       let h
-      if (roll < 0.13) h = 16 + Math.random() * 7      // 参天树 16~23m
-      else if (roll < 0.32) h = 3.5 + Math.random() * 4 // 幼树 3.5~7.5m
-      else h = 8 + Math.random() * 7                    // 中树 8~15m
-      // 树越高，离轨道越远，避免大树冠扫进第一人称视野
-      const minD = 7 + h * 0.28
+      if (roll < 0.12) h = 19 + Math.random() * 8      // 参天树 19~27m
+      else if (roll < 0.34) h = 4 + Math.random() * 4.5 // 幼树 4~8.5m
+      else h = 9 + Math.random() * 8                    // 中树 9~17m
+      // 树越高离轨道越远，树冠不会扫进第一人称视野
+      const minD = 5.5 + h * 0.2
       if (near(x, z, minD * minD)) continue
       placed++
-      const gy = gh(x, z)
-      const r = h * (0.16 + Math.random() * 0.08)
-      const trunkR = 0.13 + h * 0.013
-      const trunkH = 1.1 + h * 0.16
-      trunkB.box([x, gy + trunkH / 2, z], [trunkR, 0, 0], [0, trunkH / 2, 0], [0, 0, trunkR], null, 1)
       treeSpots.push({
-        x, z, gy, h, r, trunkH,
-        broad: Math.random() < 0.5,
-        rot: Math.random() * Math.PI,
-        cards: 3 + Math.floor(Math.random() * 3),      // 每层 3~5 片，绕一圈
-        lean: (Math.random() - 0.5) * 0.14,            // 轻微倾斜，轮廓更自然
+        x, z, gy: gh(x, z), h,
+        broad: Math.random() < 0.46,
+        r: h * (0.26 + Math.random() * 0.12),
+        trunkR: 0.14 + h * 0.017,
+        trunkH: 1.2 + h * (Math.random() < 0.5 ? 0.3 : 0.46),
+        lean: (Math.random() - 0.5) * 0.1,
+        rot: Math.random() * Math.PI * 2,
+        layers: 4 + Math.floor(Math.random() * 3),       // 针叶树锥层数
+        blobs: 6 + Math.floor(Math.random() * 4),        // 阔叶树冠团块数，多而小块更自然
       })
     }
 
@@ -722,67 +719,106 @@ export class Scene3D {
       }
     }
 
-    const trunkMesh = new THREE.Mesh(trunkB.geometry(), this.mats.treeTrunk)
-    trunkMesh.castShadow = true
+    /* ---------- 树：实例化几何，任何角度都有体积，不再有 alpha 纸片穿帮 ----------
+       树干用六棱柱，针叶树用层叠圆锥，阔叶树用不规则多面体团块；
+       三种各 1 个 draw call，颜色靠 instanceColor 做深浅变化。 */
+    const dummy = new THREE.Object3D()
+    const col = new THREE.Color()
+    const shadowOK = this.quality !== 'low'
+
+    const trunkMesh = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.72, 1, 1, 6), this.mats.treeTrunk, treeSpots.length
+    )
+    treeSpots.forEach((t, i) => {
+      dummy.position.set(
+        t.x + t.lean * t.trunkH * 0.3,
+        t.gy + t.trunkH / 2,
+        t.z + t.lean * t.trunkH * 0.2
+      )
+      dummy.rotation.set(0, t.rot, t.lean)
+      dummy.scale.set(t.trunkR, t.trunkH, t.trunkR)
+      dummy.updateMatrix()
+      trunkMesh.setMatrixAt(i, dummy.matrix)
+      const shade = 0.82 + Math.random() * 0.3
+      col.setRGB(0.34 * shade, 0.24 * shade, 0.16 * shade)
+      trunkMesh.setColorAt(i, col)
+    })
+    trunkMesh.instanceMatrix.needsUpdate = true
+    if (trunkMesh.instanceColor) trunkMesh.instanceColor.needsUpdate = true
+    trunkMesh.castShadow = shadowOK
     trunkMesh.frustumCulled = false
     scene.add(trunkMesh)
     this.groups.trunks = trunkMesh
 
-    /* ---------- 树叶：照片 alpha 卡片分层叠成树冠，合计 2 个 draw call ----------
-       针叶树按底宽顶窄叠 5 层（锥形），阔叶树叠 3 层（团状）；
-       每层几片接近正方形的交叉卡片，避免把枝条贴图纵向拉成芦苇。 */
-    const makeCards = (spots, mat, key, crop) => {
-      if (!spots.length) return
-      const geo = new THREE.PlaneGeometry(1, 1)
-      const uv = geo.attributes.uv
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(
-          i,
-          crop[0] + uv.getX(i) * (crop[1] - crop[0]),
-          crop[2] + uv.getY(i) * (crop[3] - crop[2])
+    const needleSpots = treeSpots.filter((t) => !t.broad)
+    const leafSpots = treeSpots.filter((t) => t.broad)
+    const needleCols = ['#1c4430', '#24563a', '#2c6641', '#1a3f2d']
+    const needleCount = needleSpots.reduce((s, t) => s + t.layers, 0)
+    const needleMesh = new THREE.InstancedMesh(
+      new THREE.ConeGeometry(1, 1, 7, 1), this.mats.crown, needleCount
+    )
+    let ni = 0
+    for (const t of needleSpots) {
+      const crownBase = t.gy + t.trunkH * 0.55
+      const crownH = Math.max(1, t.h - t.trunkH * 0.55)
+      for (let L = 0; L < t.layers; L++) {
+        const f = (L + 0.5) / t.layers
+        const layerR = t.r * (1 - f * 0.7)
+        const layerH = (crownH / t.layers) * 1.9
+        dummy.position.set(
+          t.x + t.lean * t.h * f * 0.4,
+          crownBase + f * crownH + layerH * 0.18,
+          t.z + t.lean * t.h * f * 0.25
         )
+        dummy.rotation.set(0, t.rot + L * 0.7, 0)
+        dummy.scale.set(layerR, layerH, layerR)
+        dummy.updateMatrix()
+        needleMesh.setMatrixAt(ni, dummy.matrix)
+        col.set(needleCols[Math.floor(Math.random() * needleCols.length)])
+        col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.06 + f * 0.04)
+        needleMesh.setColorAt(ni++, col)
       }
-      const layersOf = (t) => (t.broad ? 3 : 5)
-      const total = spots.reduce((sum, t) => sum + t.cards * layersOf(t), 0)
-      const mesh = new THREE.InstancedMesh(geo, mat, total)
-      const dummy = new THREE.Object3D()
-      let k = 0
-      for (const t of spots) {
-        const layers = layersOf(t)
-        // 卡片高度接近宽度：整棵树的冠高由层数撑起，单张卡片不再被拉长
-        const cardH = t.h * (t.broad ? 0.62 : 0.44)
-        const baseW = t.r * (t.broad ? 2.2 : 2.4)
-        for (let L = 0; L < layers; L++) {
-          const f = (L + 0.5) / layers                    // 0~1，从树冠底到顶
-          // 针叶树锥形收窄，阔叶树中部最宽
-          const taper = t.broad
-            ? 0.78 + 0.34 * Math.sin(f * Math.PI)
-            : 1.12 - f * 0.82
-          const y = t.gy + t.trunkH + f * t.h * (t.broad ? 1.15 : 1.0)
-          for (let c = 0; c < t.cards; c++) {
-            const a = t.rot + (c / t.cards) * Math.PI + L * 0.4
-            const jitter = 0.85 + Math.random() * 0.3
-            const w = baseW * taper * jitter
-            dummy.position.set(
-              t.x + Math.cos(a) * w * 0.16,
-              y + (Math.random() - 0.5) * cardH * 0.25,
-              t.z + Math.sin(a) * w * 0.16
-            )
-            dummy.rotation.set(t.lean, a, t.lean * 0.5)
-            dummy.scale.set(w, cardH * taper * jitter, 1)
-            dummy.updateMatrix()
-            mesh.setMatrixAt(k++, dummy.matrix)
-          }
-        }
-      }
-      mesh.instanceMatrix.needsUpdate = true
-      mesh.frustumCulled = false
-      scene.add(mesh)
-      this.groups[key] = mesh
     }
-    // 针叶图集边缘有树干与杂色，裁掉；阔叶图集整张都是叶片，全用
-    makeCards(treeSpots.filter((t) => !t.broad), this.mats.firFoliage, 'firFoliage', [0.18, 0.98, 0.22, 0.95])
-    makeCards(treeSpots.filter((t) => t.broad), this.mats.broadFoliage, 'broadFoliage', [0, 1, 0, 1])
+    needleMesh.instanceMatrix.needsUpdate = true
+    if (needleMesh.instanceColor) needleMesh.instanceColor.needsUpdate = true
+    needleMesh.castShadow = shadowOK
+    needleMesh.frustumCulled = false
+    scene.add(needleMesh)
+    this.groups.firFoliage = needleMesh
+
+    const leafCols = ['#2f6b38', '#3c7a3f', '#4b8b46', '#558f48', '#275c33']
+    const leafCount = leafSpots.reduce((s, t) => s + t.blobs, 0)
+    const leafMesh = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 1), this.mats.crown, leafCount
+    )
+    let li = 0
+    for (const t of leafSpots) {
+      const cy = t.gy + t.trunkH + t.h * 0.26
+      for (let b = 0; b < t.blobs; b++) {
+        const a = (b / t.blobs) * Math.PI * 2 + t.rot
+        const spread = t.r * (0.3 + Math.random() * 0.3)
+        const by = cy + (Math.random() - 0.5) * t.h * 0.34
+        const br = t.r * (0.4 + Math.random() * 0.26)
+        dummy.position.set(
+          t.x + Math.cos(a) * spread + t.lean * t.h * 0.4,
+          by,
+          t.z + Math.sin(a) * spread
+        )
+        dummy.rotation.set(Math.random(), Math.random() * Math.PI, Math.random() * 0.5)
+        dummy.scale.set(br, br * (0.72 + Math.random() * 0.35), br * (0.85 + Math.random() * 0.3))
+        dummy.updateMatrix()
+        leafMesh.setMatrixAt(li, dummy.matrix)
+        col.set(leafCols[Math.floor(Math.random() * leafCols.length)])
+        col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.08 + (by > cy ? 0.03 : -0.02))
+        leafMesh.setColorAt(li++, col)
+      }
+    }
+    leafMesh.instanceMatrix.needsUpdate = true
+    if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true
+    leafMesh.castShadow = shadowOK
+    leafMesh.frustumCulled = false
+    scene.add(leafMesh)
+    this.groups.broadFoliage = leafMesh
 
     const decorMesh = new THREE.Mesh(decorB.geometry(), this.mats.decor)
     decorMesh.frustumCulled = false
@@ -878,34 +914,6 @@ export class Scene3D {
       const te = T[n - 1]
       bufferB.box(add(e, mul(te, 0.8)), mul(te, 0.12), mul(U[n - 1], 0.3), mul(B[n - 1], 0.68), null, 1)
 
-      // 站台游客：几个彩色低模人形，全部合并进一个顶点色 mesh（1 个 draw call）
-      const crowdB = new Builder()
-      const shirts = ['#e8624a', '#3f8fd0', '#f2b134', '#6fb35a', '#9b6bd0', '#e87fa6']
-      const skins = ['#e8b98c', '#c98d63', '#f0cda8', '#8d5a3c']
-      const rnd = (a, b) => a + Math.random() * (b - a)
-      for (let k = 0; k < 7; k++) {
-        // 沿站台侧边散开，站在地板上（地板中心 fl、半宽 B 方向约 0.95m）
-        const dt = rnd(-1.4, 1.4)
-        const db = (k % 2 ? 1 : -1) * rnd(0.55, 0.85)
-        const pos = add(fl, add(mul(t, dt), mul(b, db)))
-        const groundY = gh(pos[0], pos[2])
-        const foot = Math.max(groundY, fl[1] - 0.88)
-        const shirt = hex(shirts[Math.floor(Math.random() * shirts.length)])
-        const skin = hex(skins[Math.floor(Math.random() * skins.length)])
-        const pants = hex('#39424e')
-        const hat = Math.random() < 0.5 ? hex('#f3ead3') : null
-        // 腿
-        for (const s of [-0.11, 0.11]) {
-          crowdB.box([pos[0] + b[0] * s, foot + 0.34, pos[2] + b[2] * s], [0.09, 0, 0], [0, 0.34, 0], [0, 0, 0.09], pants, 1)
-        }
-        // 身体
-        crowdB.box([pos[0], foot + 0.82, pos[2]], [0.2, 0, 0], [0, 0.3, 0], [0, 0, 0.14], shirt, 1)
-        // 头
-        crowdB.box([pos[0], foot + 1.24, pos[2]], [0.13, 0, 0], [0, 0.13, 0], [0, 0, 0.13], skin, 1)
-        // 帽子
-        if (hat) crowdB.box([pos[0], foot + 1.39, pos[2]], [0.15, 0, 0], [0, 0.05, 0], [0, 0, 0.15], hat, 1)
-      }
-      this._crowdB = crowdB
     }
 
     const addMesh = (builder, mat, key, opts = {}) => {
@@ -925,10 +933,6 @@ export class Scene3D {
     addMesh(platPostB, this.mats.platformPost, 'platformPosts', { cast: true })
     addMesh(platFloorB, this.mats.platformFloor, 'platformFloor', { recv: true })
     addMesh(bufferB, this.mats.buffer, 'buffer', { cast: true })
-    if (this._crowdB) {
-      addMesh(this._crowdB, this.mats.crowd, 'crowd', { cast: true })
-      this._crowdB = null
-    }
 
     /* ---------- 支柱 ---------- */
     const postB = new Builder()

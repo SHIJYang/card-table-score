@@ -124,22 +124,57 @@
       "cartoon": "卡通",
       "custom": "自定义"
     },
+    "subtitle": "把界面调成你喜欢的样子，管理每一个可用的页面。",
     "selectTheme": "请选择主题",
+    "themeDesc": "一键切换浅色或深色，全站即时生效。",
     "language": "语言",
     "languages": {
       "zh-CN": "简体中文",
       "en-US": "English (US)"
     },
+    "languageDesc": "界面显示语言，切换后立即生效。",
     "selectLanguage": "请选择语言",
     "autoSave": "自动保存",
+    "autoSaveDesc": "游戏进度与偏好自动存到本机。",
     "sound": "音效",
+    "soundDesc": "按钮、交互与游戏音效。",
     "music": "背景音乐",
+    "musicDesc": "浏览页面时播放的背景音乐。",
     "volume": "音量",
-    "animation": "动画效果",
-    "notification": "通知",
+    "soundPack": "音效包",
+    "soundPackDesc": "选择按键音的来源。",
+    "soundPackUrl": "音效包 URL",
+    "soundPackUrlDesc": "填入自定义音效包的 JSON 地址。",
+    "soundPackUrlPlaceholder": "请输入音效包 JSON 文件 URL",
     "tpapi": "图片 Token API",
-    "enterApiUrl": "请输入图片API地址",
+    "tpapiDesc": "用于生成图片的地址，留空则使用默认。",
+    "enterApiUrl": "请输入图片 API 地址",
     "reset": "重置设置",
-    "mode": "显示模式"
+    "resetDesc": "恢复全部设置为默认值，页面开关也会一并重置。",
+    "mode": "显示模式",
+    "groupGeneral": "通用",
+    "groupGeneralDesc": "语言、外观与基础偏好。",
+    "groupSound": "声音",
+    "groupSoundDesc": "音效、音乐与音量控制。",
+    "groupAdvanced": "高级",
+    "groupAdvancedDesc": "接口与扩展配置。",
+    "groupDanger": "危险操作",
+    "groupDangerDesc": "重置后无法撤销，请谨慎操作。"
+  },
+  "pageManage": {
+    "title": "页面管理",
+    "hint": "关闭的页面会从导航中隐藏且不再加载；直接访问时显示提示页，可一键重新开启。",
+    "active": "游戏页面",
+    "retired": "曾注销的页面",
+    "retiredHint": "默认关闭，开启前不会加载。",
+    "legacy": "默认关闭",
+    "reset": "恢复默认页面设置"
+  },
+  "pageDisabled": {
+    "title": "页面已关闭",
+    "desc": "这个页面已在设置中关闭，开启后即可继续使用。",
+    "enable": "开启此页面",
+    "home": "返回首页",
+    "tip": "也可以到「设置 → 页面管理」里开启它。"
   }
 }

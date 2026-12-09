@@ -1,7 +1,7 @@
 <template>
   <div class="coaster-page" :class="[`mode-${state.mode}`, { pov: state.pov3d }]">
     <!-- 手绘侧视图 -->
-    <canvas ref="cv2d" class="layer layer-2d"></canvas>
+    <canvas ref="cv2d" class="layer layer-2d" @pointerdown="drawing = true"></canvas>
     <!-- 第一人称 3D -->
     <canvas ref="cv3d" class="layer layer-3d" :class="{ on: state.pov3d }"></canvas>
     <!-- 迷你地图 -->
@@ -53,17 +53,11 @@
       <button class="hb sound" :title="state.soundOn ? '关闭音效' : '打开音效'" @click="toggleSound">
         {{ state.soundOn ? '🔈' : '🔇' }}
       </button>
-      <button class="hb" title="我的作品库" @click="openLibrary">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z" />
-          <path d="M4 5.5v16" />
-        </svg>
-      </button>
     </div>
 
     <!-- 开场提示 -->
     <transition name="fade">
-      <div v-if="!state.hasTrack" class="hint">
+      <div v-if="!state.hasTrack && !drawing" class="hint">
         <h1>一笔画出<br />你的过山车</h1>
         <p>画一条线，它就会变成一条真的轨道。</p>
         <svg class="pen" viewBox="0 0 150 60">
@@ -113,56 +107,14 @@
         <div class="card">
           <p class="kick">涂鸦过山车</p>
           <h2 class="name">安全回到站台！</h2>
-          <div class="metrics">
-            <div><b>{{ state.trackLen }}</b><span>米全长</span></div>
-            <div><b>{{ state.best ? state.best.topSpeed + ' m/s' : '—' }}</b><span>最高速度</span></div>
-            <div v-if="state.best"><b>{{ state.best.time.toFixed(1) + 's' }}</b><span>最佳用时</span></div>
-          </div>
+          <p class="summary">全长 {{ state.trackLen }} 米 · 一趟坐完</p>
           <div class="btns">
             <button class="btn red wide" @click="copyLink">🔗 复制分享链接（朋友也能坐）</button>
-            <button class="btn pri" @click="saveToLibrary">☆ 收藏到作品库</button>
             <button class="btn pri" @click="start">再坐一次</button>
             <button class="btn" @click="reset">重新画</button>
             <button class="btn wide" @click="save">保存图片</button>
           </div>
           <p class="small">手绘一条线 · 轨道自动铺成 · 第一人称冲下去</p>
-        </div>
-      </div>
-    </transition>
-
-    <!-- 作品库 / 成绩榜 -->
-    <transition name="fade">
-      <div v-if="showLibrary" class="ov lib-overlay" @click.self="showLibrary = false">
-        <div class="card lib-card">
-          <div class="lib-head">
-            <h2 class="name">我的作品库</h2>
-            <button class="lib-close" @click="showLibrary = false" aria-label="关闭">×</button>
-          </div>
-          <div class="lib-tabs">
-            <button :class="{ on: libTab === 'saves' }" @click="libTab = 'saves'">收藏的轨道</button>
-            <button :class="{ on: libTab === 'board' }" @click="libTab = 'board'">成绩榜</button>
-          </div>
-          <div v-if="libTab === 'saves'" class="lib-list">
-            <p v-if="!saves.length" class="lib-empty">还没有收藏。画完一条轨道、坐完一趟后点「收藏到作品库」。</p>
-            <div v-for="s in saves" :key="s.code" class="lib-item">
-              <div class="lib-info">
-                <b>{{ s.name }}</b>
-                <span>{{ s.len }} 米 · 坐过 {{ s.rides || 0 }} 次</span>
-              </div>
-              <button class="lib-go" @click="loadSave(s)">乘坐</button>
-              <button class="lib-del" @click="delSave(s)" aria-label="删除">×</button>
-            </div>
-          </div>
-          <div v-else class="lib-list">
-            <p v-if="!board.length" class="lib-empty">还没有成绩记录。</p>
-            <div v-for="(s, i) in board" :key="s.code" class="lib-item">
-              <div class="lib-rank">{{ i + 1 }}</div>
-              <div class="lib-info">
-                <b>{{ s.name }}</b>
-                <span>{{ s.time.toFixed(1) }}s · 最高 {{ s.topSpeed }} m/s</span>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </transition>
@@ -177,7 +129,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { CoasterEngine } from './coaster'
-import { listSaves, removeTrack, leaderboard, track as trackEvent } from './coaster/store'
+import { track as trackEvent } from './coaster/store'
 
 const cv2d = ref(null)
 const cv3d = ref(null)
@@ -196,10 +148,7 @@ const state = reactive({
 })
 
 const showResult = ref(false)
-const showLibrary = ref(false)
-const libTab = ref('saves')
-const saves = ref([])
-const board = ref([])
+const drawing = ref(false)
 const speed = ref(0)
 const speedOpacity = computed(() => Math.min(0.42, Math.max(0, (speed.value - 12) / 60)))
 const toast = ref('')
@@ -261,10 +210,6 @@ watch(
 )
 
 function onKey(e) {
-  if (e.key === 'Escape' && showLibrary.value) {
-    showLibrary.value = false
-    return
-  }
   if (state.mode !== 'ready') return
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
@@ -287,6 +232,7 @@ function start() {
 
 function reset() {
   showResult.value = false
+  drawing.value = false
   speed.value = 0
   engine?.resetDraw()
 }
@@ -313,34 +259,6 @@ function toggleSound() {
 
 function toggleTime() {
   engine?.setTimeOfDay(state.timeOfDay === 'dusk' ? 'day' : 'dusk')
-}
-
-function openLibrary() {
-  saves.value = listSaves()
-  board.value = leaderboard()
-  showLibrary.value = true
-  trackEvent('library_open')
-}
-
-function saveToLibrary() {
-  const item = engine?.saveToLibrary()
-  if (item) flash('已收藏到作品库')
-  else flash('这条轨道还没法收藏')
-}
-
-function loadSave(s) {
-  showLibrary.value = false
-  window.location.hash = `${s.codeKey || 't'}=${s.code}`
-  // hashchange 会触发引擎重载；若已是同一 hash 则手动触发
-  if (engine?.code === s.code) engine?.loadShared(window.location.hash)
-  flash('已载入「' + s.name + '」')
-}
-
-function delSave(s) {
-  removeTrack(s.code)
-  saves.value = listSaves()
-  board.value = leaderboard()
-  flash('已删除')
 }
 
 async function copyLink() {
@@ -377,7 +295,7 @@ async function copyLink() {
   min-height: 420px;
   width: 100%;
   overflow: hidden;
-  background: #9fd4f2;
+  background: #f6f5ef;
   color: #14202b;
   font-family: var(--sans, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
   user-select: none;
@@ -578,9 +496,9 @@ async function copyLink() {
   width: min(94vw, 520px);
   padding: 26px 22px 18px;
   border-radius: 26px;
-  background: rgba(255, 255, 255, 0.58);
-  border: 1px solid rgba(255, 255, 255, 0.7);
-  box-shadow: 0 18px 50px rgba(30, 70, 100, 0.12);
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(120, 140, 145, 0.22);
+  box-shadow: 0 18px 50px rgba(30, 60, 70, 0.12);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   text-align: center;
@@ -682,115 +600,6 @@ async function copyLink() {
   overflow: auto;
   touch-action: pan-y;
 }
-.lib-overlay {
-  align-items: center;
-  background: rgba(18, 32, 44, 0.55);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-}
-.lib-card {
-  width: min(520px, 100%);
-  max-height: min(78vh, 620px);
-  overflow: auto;
-  padding: 20px;
-  touch-action: pan-y;
-}
-.lib-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  .name { margin: 0; font-size: 22px; }
-}
-.lib-close {
-  border: 0;
-  background: #eef2f5;
-  color: #5a6b78;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-.lib-tabs {
-  display: flex;
-  gap: 6px;
-  margin: 16px 0 12px;
-  button {
-    flex: 1;
-    padding: 9px;
-    border: 0;
-    border-radius: 10px;
-    background: #eef2f5;
-    color: #536474;
-    font-size: 13px;
-    font-weight: 800;
-    cursor: pointer;
-    &.on { background: #14202b; color: #fff; }
-  }
-}
-.lib-list { display: flex; flex-direction: column; gap: 8px; }
-.lib-empty {
-  margin: 24px 8px;
-  text-align: center;
-  font-size: 13px;
-  line-height: 1.7;
-  color: #7b8b98;
-}
-.lib-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 12px;
-  border-radius: 12px;
-  background: #f4f7f9;
-  border: 1px solid #e7edf1;
-}
-.lib-rank {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  border-radius: 50%;
-  background: #14202b;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.lib-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  b { font-size: 14px; color: #14202b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  span { font-size: 11.5px; color: #7b8b98; }
-}
-.lib-go {
-  flex: 0 0 auto;
-  padding: 7px 13px;
-  border: 0;
-  border-radius: 9px;
-  background: #d6342c;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-}
-.lib-del {
-  flex: 0 0 auto;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: 50%;
-  background: #e4eaee;
-  color: #8797a4;
-  font-size: 17px;
-  line-height: 1;
-  cursor: pointer;
-}
 .card {
   width: min(440px, 100%);
   padding: 20px 20px 16px;
@@ -820,28 +629,14 @@ async function copyLink() {
   font-weight: 900;
   letter-spacing: -0.02em;
 }
-.metrics {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 14px;
-  div {
-    flex: 1;
-    padding: 10px 12px;
-    border-radius: 14px;
-    background: #f3f7fa;
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-  }
-  b {
-    font-size: 20px;
-    font-weight: 900;
-  }
-  span {
-    font-size: 12px;
-    opacity: 0.55;
-    font-weight: 700;
-  }
+.summary {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #f3f7fa;
+  font-size: 13px;
+  font-weight: 800;
+  color: #536474;
 }
 .btns {
   display: grid;

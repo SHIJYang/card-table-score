@@ -15,28 +15,11 @@
         </div>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item command="/score">{{ t('nav.score') }}</el-dropdown-item>
-            <el-dropdown-item command="/gomoku">{{ t('nav.gomoku') }}</el-dropdown-item>
-            <el-dropdown-item command="/2048">{{ t('nav.2048') }}</el-dropdown-item>
-            <el-dropdown-item command="/yang">{{ t('nav.yang') }}</el-dropdown-item>
-            <el-dropdown-item command="/trees">{{ t('nav.christmasTree') }}</el-dropdown-item>
-            <el-dropdown-item command="/music">{{ t('nav.music') }}</el-dropdown-item>
-            <el-dropdown-item command="/live">{{ t('nav.live') }}</el-dropdown-item>
-            <el-dropdown-item command="/coaster">{{ t('nav.coaster') }}</el-dropdown-item>
-            <el-dropdown-item command="/linerider">{{ t('nav.lineRider') }}</el-dropdown-item>
-            <el-dropdown-item command="/pixel-stack">{{ t('nav.pixelStack') }}</el-dropdown-item>
-            <el-dropdown-item command="/harbor">{{ t('nav.jellyHarbor') }}</el-dropdown-item>
-
-            <!-- 暂未使用：页面在 src/views/unused/，路由已注释 -->
-            <!-- <el-dropdown-item command="/go">{{ t('nav.go') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/shop">{{ t('nav.shop') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/snake">{{ t('nav.snake') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/try">{{ t('nav.try') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/people">{{ t('nav.people') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/player">{{ t('nav.player') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/spindou">{{ t('nav.spindou') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/garden">{{ t('nav.garden') }}</el-dropdown-item> -->
-            <!-- <el-dropdown-item command="/vrview">{{ t('nav.vrview') }}</el-dropdown-item> -->
+            <el-dropdown-item
+              v-for="p in visibleGamePages"
+              :key="p.path"
+              :command="p.path"
+            >{{ t(`nav.${p.navKey}`) }}</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -70,6 +53,7 @@ import { ArrowDown } from '@element-plus/icons-vue'
 import CubeSpinner from '@/components/box/CubeSpinner.vue'
 import { useSettingsStore } from '@/store'
 import ThemeSwitch from '@/components/ThemeSwitch.vue'
+import { toggleablePages } from '@/router/index.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -77,6 +61,11 @@ const { t } = useI18n()
 const settingsStore = useSettingsStore()
 
 const activeIndex = computed(() => route.path || '/')
+
+// 顶栏游戏项：只显示在菜单中登记、且开关处于开启状态的页面
+const visibleGamePages = computed(() =>
+  toggleablePages.filter((p) => p.inMenu && settingsStore.isPageEnabled(p.path))
+)
 
 // el-dropdown 选中后导航 + 自动收起（由 el-dropdown 自身处理）
 function handleCommand(path) {

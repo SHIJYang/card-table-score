@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
+import { toggleablePages } from '@/router/index.js'
 
 export const useSettingsStore = defineStore('settings', () => {
   // ========== 常量 ==========
@@ -50,8 +51,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const soundEnabled = ref(localStorage.getItem('soundEnabled') !== 'false')
   const musicEnabled = ref(localStorage.getItem('musicEnabled') !== 'false')
   const volume = ref(Number(localStorage.getItem('volume')) || 50)
-  const animationEnabled = ref(localStorage.getItem('animationEnabled') !== 'false')
-  const notificationEnabled = ref(localStorage.getItem('notificationEnabled') !== 'false')
   const fontSize = ref(localStorage.getItem('fontSize') || 'medium')
   const imgapi = ref(localStorage.getItem('imgapi') || '')
   const autoSave = ref(localStorage.getItem('autoSave') !== 'false')
@@ -59,6 +58,20 @@ export const useSettingsStore = defineStore('settings', () => {
   const soundPack = ref(localStorage.getItem('soundPack') || 'none')
   const soundPackSource = ref(localStorage.getItem('soundPackSource') || 'none')
   const customSoundPackUrl = ref(localStorage.getItem('customSoundPackUrl') || '')
+
+  // 页面开关：path -> boolean。
+  // 未记录时按路由定义里的默认值：普通页开，曾注销页（meta.defaultEnabled=false）关。
+  // 这样以后新增普通页面无需迁移旧配置，注销页面也不会误开。
+  const PAGE_ENABLED_KEY = 'pageEnabled'
+  function readPageEnabled() {
+    try {
+      const raw = localStorage.getItem(PAGE_ENABLED_KEY)
+      return raw ? (JSON.parse(raw) || {}) : {}
+    } catch (e) {
+      return {}
+    }
+  }
+  const pageEnabled = ref(readPageEnabled())
 
   // ========== 计算属性 ==========
   const isDarkTheme = computed(() => theme.value === 'dark')
@@ -68,8 +81,6 @@ export const useSettingsStore = defineStore('settings', () => {
     soundEnabled: soundEnabled.value,
     musicEnabled: musicEnabled.value,
     volume: volume.value,
-    animationEnabled: animationEnabled.value,
-    notificationEnabled: notificationEnabled.value,
     fontSize: fontSize.value,
     imgapi: imgapi.value,
     autoSave: autoSave.value,
@@ -136,16 +147,6 @@ export const useSettingsStore = defineStore('settings', () => {
     saveToStorage('volume', clamped)
   }
 
-  function setAnimationEnabled(enabled) {
-    animationEnabled.value = enabled
-    saveToStorage('animationEnabled', enabled)
-  }
-
-  function setNotificationEnabled(enabled) {
-    notificationEnabled.value = enabled
-    saveToStorage('notificationEnabled', enabled)
-  }
-
   function setFontSize(size) {
     fontSize.value = size
     saveToStorage('fontSize', size)
@@ -185,14 +186,41 @@ export const useSettingsStore = defineStore('settings', () => {
     saveToStorage('customSoundPackUrl', url)
   }
 
+  /* ---------- 页面开关 ---------- */
+  // 显式设置优先；未设置时读路由 meta 的默认值（注销页在路由里标了 false）
+  function isPageEnabled(path) {
+    const saved = pageEnabled.value[path]
+    if (typeof saved === 'boolean') return saved
+    const page = toggleablePages.find((p) => p.path === path)
+    return page ? page.defaultEnabled : true
+  }
+
+  function setPageEnabled(path, enabled) {
+    const next = { ...pageEnabled.value, [path]: !!enabled }
+    pageEnabled.value = next
+    try {
+      localStorage.setItem(PAGE_ENABLED_KEY, JSON.stringify(next))
+    } catch (e) {
+      /* 隐私模式 / 配额满：内存状态仍然生效 */
+    }
+  }
+
+  // 恢复默认：普通页开启，注销页关闭（由路由 meta 的 defaultEnabled 决定）
+  function resetPageEnabled() {
+    pageEnabled.value = {}
+    try {
+      localStorage.removeItem(PAGE_ENABLED_KEY)
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
   function resetSettings() {
     setTheme('light')
     setLanguage('zh-CN')
     setSoundEnabled(true)
     setMusicEnabled(false)
     setVolume(50)
-    setAnimationEnabled(true)
-    setNotificationEnabled(true)
     setFontSize('medium')
     setImgapi('')
     setAutoSave(true)
@@ -200,6 +228,7 @@ export const useSettingsStore = defineStore('settings', () => {
     setSoundPack('none')
     setSoundPackSource('none')
     setCustomSoundPackUrl('')
+    resetPageEnabled()
     ElMessage.success('设置已重置为默认值')
   }
 
@@ -210,8 +239,6 @@ export const useSettingsStore = defineStore('settings', () => {
     soundEnabled,
     musicEnabled,
     volume,
-    animationEnabled,
-    notificationEnabled,
     fontSize,
     imgapi,
     autoSave,
@@ -219,6 +246,7 @@ export const useSettingsStore = defineStore('settings', () => {
     soundPack,
     soundPackSource,
     customSoundPackUrl,
+    pageEnabled,
 
     // 计算属性
     isDarkTheme,
@@ -239,8 +267,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setSoundEnabled,
     setMusicEnabled,
     setVolume,
-    setAnimationEnabled,
-    setNotificationEnabled,
     setFontSize,
     setImgapi,
     setAutoSave,
@@ -248,6 +274,9 @@ export const useSettingsStore = defineStore('settings', () => {
     setSoundPack,
     setSoundPackSource,
     setCustomSoundPackUrl,
+    isPageEnabled,
+    setPageEnabled,
+    resetPageEnabled,
     resetSettings
   }
 })
