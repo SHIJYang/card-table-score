@@ -29,6 +29,7 @@ import { track as trackEvent } from './store'
 export class CoasterEngine {
   constructor(opts = {}) {
     this.canvas = opts.canvas2d
+    this.canvas3d = opts.canvas3d || null
     this.miniCanvas = opts.miniCanvas || null
     this.onState = opts.onState || (() => {})
     this.onToast = opts.onToast || (() => {})
@@ -57,6 +58,7 @@ export class CoasterEngine {
     this.codeKey = 't'
     this.fitted = false
     this.pov3d = false
+    this.freeLook = false
     this.showMini = true
     this.showRails = true
     this.showPosts = true
@@ -74,6 +76,18 @@ export class CoasterEngine {
     this.canvas.addEventListener('pointermove', this._onMove)
     this.canvas.addEventListener('pointerup', this._onUp)
     this.canvas.addEventListener('pointercancel', this._onUp)
+
+    // 3D 环顾：只在第一人称骑行时接管指针，松开后回到锁定角度
+    this.look = { active: false, id: null, x: 0, y: 0, yaw: 0, pitch: 0 }
+    this._onLookDown = (e) => this.handleLookDown(e)
+    this._onLookMove = (e) => this.handleLookMove(e)
+    this._onLookUp = (e) => this.handleLookUp(e)
+    if (this.canvas3d) {
+      this.canvas3d.addEventListener('pointerdown', this._onLookDown)
+      this.canvas3d.addEventListener('pointermove', this._onLookMove)
+      this.canvas3d.addEventListener('pointerup', this._onLookUp)
+      this.canvas3d.addEventListener('pointercancel', this._onLookUp)
+    }
 
     this.loop = this.loop.bind(this)
     this.resize()
@@ -148,6 +162,57 @@ export class CoasterEngine {
     if (e.pointerId !== this.pid) return
     this.pid = null
     if (this.mode === 'drawing') this.finishDraw()
+  }
+
+  /* ---------- 自由视角（3D 骑行中拖拽环顾） ---------- */
+  handleLookDown(e) {
+    if (!this.pov3d || this.mode !== 'ride' || this.look.active) return
+    this.look.active = true
+    this.look.id = e.pointerId
+    this.look.x = e.clientX
+    this.look.y = e.clientY
+    try {
+      this.canvas3d.setPointerCapture(e.pointerId)
+    } catch (err) {
+      /* ignore */
+    }
+  }
+
+  handleLookMove(e) {
+    if (!this.look.active || e.pointerId !== this.look.id) return
+    const dx = e.clientX - this.look.x
+    const dy = e.clientY - this.look.y
+    this.look.x = e.clientX
+    this.look.y = e.clientY
+    // 拖右看右、拖下看上；按画布尺寸归一，不同屏幕手感一致
+    const unit = Math.min(this.W || 1, this.H || 1)
+    this.look.yaw -= (dx / unit) * 1.8
+    this.look.pitch += (dy / unit) * 1.2
+    this.look.yaw = Math.max(-1.15, Math.min(1.15, this.look.yaw))
+    this.look.pitch = Math.max(-0.7, Math.min(0.7, this.look.pitch))
+    this.scene3d.setLook(this.look.yaw, this.look.pitch)
+  }
+
+  handleLookUp(e) {
+    if (!this.look.active || e.pointerId !== this.look.id) return
+    this.look.active = false
+    this.look.id = null
+    if (!this.freeLook) {
+      this.look.yaw = 0
+      this.look.pitch = 0
+      this.scene3d.resetLook()
+    }
+  }
+
+  /** 切换「锁定视角」：锁定后松手保持当前角度，再点一次回正 */
+  setFreeLook(on) {
+    this.freeLook = !!on
+    if (!this.freeLook) {
+      this.look.yaw = 0
+      this.look.pitch = 0
+      this.scene3d.resetLook()
+    }
+    this.emit()
   }
 
   finishDraw() {
@@ -250,6 +315,10 @@ export class CoasterEngine {
   startRide() {
     if (!this.track) return
     trackEvent('ride_start')
+    if (!this.lookHinted) {
+      this.lookHinted = true
+      this.onToast('骑行中拖动画面可以环顾四周')
+    }
     this.audio.init()
     if (this.baseView && !this.fitted) {
       this.view = { ...this.baseView }
@@ -261,6 +330,9 @@ export class CoasterEngine {
     this.ride = newRide()
     this.ride.hold = HOLD
     this.mode = 'ride'
+    this.look.yaw = 0
+    this.look.pitch = 0
+    this.scene3d.resetLook()
     this.setView3d(true)
     const rr = this.ride
     this.later(() => {
@@ -438,6 +510,7 @@ export class CoasterEngine {
       mode: this.mode,
       hasTrack: !!this.track,
       pov3d: this.pov3d,
+      freeLook: this.freeLook,
       showMini: this.showMini,
       showRails: this.showRails,
       showPosts: this.showPosts,
@@ -515,6 +588,12 @@ export class CoasterEngine {
     this.canvas.removeEventListener('pointermove', this._onMove)
     this.canvas.removeEventListener('pointerup', this._onUp)
     this.canvas.removeEventListener('pointercancel', this._onUp)
+    if (this.canvas3d) {
+      this.canvas3d.removeEventListener('pointerdown', this._onLookDown)
+      this.canvas3d.removeEventListener('pointermove', this._onLookMove)
+      this.canvas3d.removeEventListener('pointerup', this._onLookUp)
+      this.canvas3d.removeEventListener('pointercancel', this._onLookUp)
+    }
     this.audio.dispose()
     this.scene3d.dispose()
   }

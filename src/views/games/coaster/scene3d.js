@@ -211,6 +211,11 @@ export class Scene3D {
     this.renderer = null
     this.scene = null
     this.camera = null
+    this.seat = null
+    this.yaw = 0
+    this.pitch = 0
+    this.targetYaw = 0
+    this.targetPitch = 0
     this.frames = null
     this.car = null
     this.groups = {}
@@ -259,11 +264,13 @@ export class Scene3D {
     this.scene.background = makeSkyTexture()
     this.scene.fog = new THREE.FogExp2(FOG, 0.0015)
     this.camera = new THREE.PerspectiveCamera(68, 1, 0.1, 4000)
-    // 第一人称座舱挂在相机上：安全压杆和手会永远跟着视线走，
-    // 比把车模摆在轨道上再让镜头钻进去更稳，也不会被转弯甩出画面。
+    // 座舱挂在独立的「座椅」节点上，相机是座椅的子节点：
+    // 压杆和双手跟着车走，转头环顾时不会跟着视线飘走。
+    this.seat = new THREE.Group()
     this.cockpit = new THREE.Group()
-    this.camera.add(this.cockpit)
-    this.scene.add(this.camera)
+    this.seat.add(this.cockpit)
+    this.seat.add(this.camera)
+    this.scene.add(this.seat)
     this.buildCockpit()
 
     // 后处理链：只在速度快时提高 amount，静止时等于原图；低配直接用原生渲染
@@ -374,6 +381,18 @@ export class Scene3D {
   setShow({ rails = true, posts = true } = {}) {
     if (this.groups.rails) this.groups.rails.visible = rails
     if (this.groups.posts) this.groups.posts.visible = posts
+  }
+
+  /** 自由视角：yaw/pitch 为弧度，限幅避免转到座椅后面穿帮 */
+  setLook(yaw = 0, pitch = 0) {
+    this.targetYaw = clamp(yaw, -1.15, 1.15)
+    this.targetPitch = clamp(pitch, -0.7, 0.7)
+  }
+
+  /** 回正：松手或重新开始时把视线拉回车头方向 */
+  resetLook() {
+    this.targetYaw = 0
+    this.targetPitch = 0
   }
 
   /* ---------- 材质加载（核心） ---------- */
@@ -1057,15 +1076,24 @@ export class Scene3D {
       const target = norm(sub(add(c.P, add(mul(c.T, 10), mul(c.U, 0.3))), eye))
       dir = norm(add(mul(dir, 1 - k), mul(target, k)))
     }
-    this.camera.position.set(eye[0], eye[1], eye[2])
-    this.camera.up.set(c.U[0], c.U[1], c.U[2])
-    this.camera.lookAt(eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2])
+    // 座椅 = 车的朝向（含侧倾）；相机作为子节点只叠加「转头」偏移，
+    // 所以环顾时压杆、双手和车厢仍留在原处，不会跟着视线旋转。
+    this.seat.position.set(eye[0], eye[1], eye[2])
+    this.seat.up.set(c.U[0], c.U[1], c.U[2])
+    // 普通 Object3D 的 lookAt 让 +Z 指向目标，而相机看的是 -Z。
+    // 所以这里朝车头的反方向，座椅的 -Z（也是相机默认视线）才指向车头。
+    this.seat.lookAt(eye[0] - dir[0], eye[1] - dir[1], eye[2] - dir[2])
 
     // 弯道侧倾：切向变化投影到侧向轴，让身体像真车一样往弯心倒
     const turn = dot(sub(ahead.T, c.T), c.B)
     const targetRoll = this.reduceMotion ? 0 : clamp(turn * 2.4, -0.16, 0.16)
     this.roll += (targetRoll - this.roll) * 0.09
-    this.camera.rotateZ(this.roll)
+    this.seat.rotateZ(this.roll)
+
+    // 自由视角：拖拽改变目标角度，逐帧逼近让转头有惯性、松手能平滑回正
+    this.yaw += (this.targetYaw - this.yaw) * 0.16
+    this.pitch += (this.targetPitch - this.pitch) * 0.16
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
 
     // 速度越快视野越广（真实第一人称的隧道感），渐变避免跳变
     const targetFov = 68 + (this.reduceMotion ? 0 : clamp(v * 0.32, 0, 17))
@@ -1113,6 +1141,9 @@ export class Scene3D {
     this.car = null
     this.frames = null
     this.track = null
+    this.resetLook()
+    this.yaw = 0
+    this.pitch = 0
   }
 
   dispose() {
@@ -1135,6 +1166,8 @@ export class Scene3D {
       for (const m of this.cockpitMats) m.dispose()
       this.cockpitMats = null
     }
+    this.seat = null
+    this.camera = null
     if (this.scene?.background?.dispose) this.scene.background.dispose()
     this.scene?.environment?.dispose?.()
     this.composer?.dispose?.()

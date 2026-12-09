@@ -47,6 +47,18 @@
           <path d="M8.5 4v13.5M15.5 6.5V20" />
         </svg>
       </button>
+      <button
+        v-if="state.pov3d"
+        class="hb tog"
+        :class="{ off: !state.freeLook }"
+        :title="state.freeLook ? '视角已锁定 · 点此恢复松手回正' : '松手回正中 · 点此锁定视角'"
+        @click="toggleFreeLook"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+          <circle cx="12" cy="12" r="2.6" />
+        </svg>
+      </button>
       <button class="hb" :title="state.timeOfDay === 'dusk' ? '切换到白天' : '切换到黄昏'" @click="toggleTime">
         {{ state.timeOfDay === 'dusk' ? '☾' : '☀' }}
       </button>
@@ -139,6 +151,7 @@ const state = reactive({
   mode: 'draw',
   hasTrack: false,
   pov3d: false,
+  freeLook: false,
   showMini: true,
   showRails: true,
   showPosts: true,
@@ -253,6 +266,12 @@ function togglePosts() {
   engine?.setPosts(!state.showPosts)
 }
 
+function toggleFreeLook() {
+  const next = !state.freeLook
+  engine?.setFreeLook(next)
+  flash(next ? '视角已锁定，松手后保持方向' : '松手后视角自动回正')
+}
+
 function toggleSound() {
   engine?.setSound(!state.soundOn)
 }
@@ -324,7 +343,12 @@ async function copyLink() {
     &.on {
       opacity: 1;
       visibility: visible;
+      pointer-events: auto;
+      cursor: grab;
       transition: opacity 0.7s ease;
+    }
+    &.on:active {
+      cursor: grabbing;
     }
   }
 
