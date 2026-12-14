@@ -9,6 +9,10 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { sample, zAt } from './geometry'
+import { createRng, createHeightField, buildMountainRing } from './terrain'
+import { createSky } from './sky'
+import { buildGrassGeometry, createGrassMaterial } from './grass'
+import { INK as INK_HEX, ACCENT, linearRGB } from './palette'
 
 /* ---------- 向量小工具 ---------- */
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -65,6 +69,154 @@ const RADIAL_BLUR = {
 
 /** 地面贴图的染色：贴图本身偏土黄，乘一个浅绿把它往草地拉（越接近白越原色） */
 const GROUND_TINT = 0x87b96f
+
+/**
+ * 描边 + 纸纹：把 3D 拉回「涂鸦」的手绘感。
+ * 做法移植自 howlkeep（MIT）art.js 里的后期：拿场景深度找轮廓（深度差按当前像素深度归一化，
+ * 这样斜坡不会被误判成边），再压一层颗粒和暗角。跑在 OutputPass 之前，所以是线性空间。
+ * 墨色取自 palette.js 的 INK（和 2D 侧视图同一支笔）：按墨色的色相把表面压暗，
+ * 再把亮表面收拢到墨色本身，色调映射之后和 2D 的墨线是同一个色温。
+ */
+const INK_LIN = linearRGB(INK_HEX)
+const INK_PEAK = Math.max(...INK_LIN)
+const glsl3 = (a) => `vec3(${a.map((v) => v.toFixed(4)).join(', ')})`
+const INK_COLOR = glsl3(INK_LIN)
+const INK_TINT = glsl3(INK_LIN.map((v) => v / INK_PEAK))
+
+export const INK = {
+  uniforms: {
+    tDiffuse: { value: null },
+    tDepth: { value: null },
+    resolution: { value: new THREE.Vector2(1, 1) },
+    cameraNear: { value: 0.1 },
+    cameraFar: { value: 4000 },
+    ink: { value: 1 },
+    grain: { value: 0.03 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tDepth;
+    uniform vec2 resolution;
+    uniform float cameraNear, cameraFar;
+    uniform float ink, grain;
+    varying vec2 vUv;
+
+    /* 窗口深度 → 到相机的直线距离，这样阈值和场景尺度对得上 */
+    float viewZ(vec2 uv) {
+      float d = texture2D(tDepth, uv).x;
+      return (cameraNear * cameraFar) / (cameraFar - d * (cameraFar - cameraNear));
+    }
+
+    void main() {
+      vec4 src = texture2D(tDiffuse, vUv);
+      vec3 c = src.rgb;
+
+      if (ink > 0.001) {
+        // 采 1.5 个像素：线在 DPR 1.75 的屏上才不至于细成一根发丝
+        vec2 t = 1.5 / resolution;
+        float z0 = viewZ(vUv);
+        float zl = viewZ(vUv - vec2(t.x, 0.0));
+        float zr = viewZ(vUv + vec2(t.x, 0.0));
+        float zd = viewZ(vUv - vec2(0.0, t.y));
+        float zu = viewZ(vUv + vec2(0.0, t.y));
+        // 一阶差在掠射面上本来就很大（草地一直铺到地平线），单看它会画出一堆假边。
+        // 这里用「曲率 / 坡度」：线性斜坡的比值≈0，只有真正的深度断裂才接近 1。
+        float slope = abs(zr - zl) + abs(zu - zd);
+        float curve = abs(zr + zl - 2.0 * z0) + abs(zu + zd - 2.0 * z0);
+        float line = smoothstep(0.2, 0.8, curve / max(slope, z0 * 1e-4));
+        // 贴着镜头的东西（压杆、手）不描，否则第一人称画面全是粗黑边
+        line *= smoothstep(0.15, 0.4, z0);
+        // 远处已经在雾里，线越远越淡：近处的轨枕、树、支柱照样勾边，
+        // 400m 外的山脊只留一层很淡的痕，不然整条地平线会变成一条锯齿带
+        line *= 1.0 - smoothstep(320.0, 700.0, z0);
+        if (line > 0.001) {
+          // 材质把「描边权重」写进颜色缓冲的 alpha（见 applyInkWeight）：树冠的多面体棱、
+          // 树干和石块的棱都会触发曲率判据，不压淡的话整棵树会糊成一团黑线。
+          // 取 5 个采样里的最小值 —— 轮廓线两侧只要有一边是低权重物体，整条边都跟着变淡。
+          float w = min(src.a, min(
+            min(texture2D(tDiffuse, vUv - vec2(t.x, 0.0)).a, texture2D(tDiffuse, vUv + vec2(t.x, 0.0)).a),
+            min(texture2D(tDiffuse, vUv - vec2(0.0, t.y)).a, texture2D(tDiffuse, vUv + vec2(0.0, t.y)).a)));
+          line *= w;
+        }
+        // 墨色取自 palette.js：亮表面（天空、云、远山）直接收拢到墨色本身，和 2D 侧视图同一支笔；
+        // 暗一些的表面只按墨色的色相压暗 —— 全都用纯墨色的话，钢轨的红、草地的绿会被描成一团黑
+        float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        vec3 inked = mix(c * ${INK_TINT}, ${INK_COLOR}, smoothstep(0.35, 0.7, lum));
+        c = mix(c, inked, line * ink * 0.95);
+      }
+
+      // 纸纹颗粒：暗部更明显，模拟铅笔在纸上蹭出来的噪点
+      float n = fract(sin(dot(vUv * resolution, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      c += n * grain * (1.15 - 0.6 * dot(c, vec3(0.333)));
+      // 暗角
+      vec2 q = vUv - 0.5;
+      c *= 1.0 - dot(q, q) * 0.32;
+      gl_FragColor = vec4(max(c, 0.0), 1.0);
+    }
+  `,
+}
+
+
+/**
+ * 树的风动：注入 MeshStandardMaterial 的顶点着色器。
+ * 整棵树绕地面一起弯 —— 权重是「离地高度 / 树高」的平方，相位取实例位置；
+ * 树干和树冠共用同一个 aWind 实例属性（地面高度、树高），所以不会各摆各的。
+ * 摆幅按树高折算（树梢最多偏 ~1.5°），阵风场和 grass.js 用的是同一套 ph / gust，
+ * 树和草会被同一阵风吹动。阴影走默认深度材质，不跟着摆 —— 这个幅度看不出来。
+ */
+const TREE_WIND_VERTEX = /* glsl */ `
+  vec4 mvPosition = vec4( transformed, 1.0 );
+  #ifdef USE_INSTANCING
+    mvPosition = instanceMatrix * mvPosition;
+    vec3 ip = instanceMatrix[3].xyz;
+    float ph = ip.x * 0.35 + ip.z * 0.27;
+    float hgt = clamp((mvPosition.y - aWind.x) / aWind.y, 0.0, 1.0);
+    float wgt = hgt * hgt;
+    float gust = 0.6 + 0.4 * sin(uTime * 0.5 + ph * 0.18);
+    mvPosition.x += wgt * aWind.y * (0.022 * sin(uTime * 1.1 + ph) + 0.006) * gust;
+    mvPosition.z += wgt * aWind.y * 0.013 * cos(uTime * 0.83 + ph * 1.4) * gust;
+  #endif
+  mvPosition = modelViewMatrix * mvPosition;
+  gl_Position = projectionMatrix * mvPosition;
+`
+
+const applyTreeWind = (mat, windUniform) => {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = windUniform
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nattribute vec2 aWind;')
+      .replace('#include <project_vertex>', TREE_WIND_VERTEX)
+  }
+  return mat
+}
+
+/**
+ * 描边权重：写进颜色缓冲的 alpha 通道，由 INK pass 读取（见 INK 片元里的 w）。
+ * 树冠是 flatShading 的多面体、树干是六棱柱、石块是小方块 —— 曲率判据会在它们内部
+ * 每一道棱上都触发，不压淡的话整棵树、整块石头会被描成一团黑线。
+ * 必须自己写 customProgramCacheKey：权重是闭包变量，three 默认只按 onBeforeCompile
+ * 的源码做键，两个不同权重的材质会串到同一个程序上。
+ */
+const applyInkWeight = (mat, weight) => {
+  const prev = mat.onBeforeCompile
+  const baseKey = mat.customProgramCacheKey()
+  mat.onBeforeCompile = (shader, renderer) => {
+    prev?.call(mat, shader, renderer)
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `#include <dithering_fragment>\n\tgl_FragColor.a = ${weight.toFixed(3)};`
+    )
+  }
+  mat.customProgramCacheKey = () => `${baseKey}|ink${weight}`
+  return mat
+}
 
 /**
  * 地面贴图（可平铺的草地/泥土表面图）。每个槽位会按顺序试几个文件名，
@@ -159,26 +311,6 @@ class Builder {
 }
 
 /* =====================================================================
- * 天空贴图兜底（如果 HDR 加载失败或还在加载中，用它防黑屏）
- * ===================================================================== */
-function makeSkyTexture() {
-  const c = document.createElement('canvas')
-  c.width = 4
-  c.height = 256
-  const g = c.getContext('2d')
-  const grd = g.createLinearGradient(0, 0, 0, 256)
-  grd.addColorStop(0, '#5fb4ea')
-  grd.addColorStop(0.55, '#a9dcf5')
-  grd.addColorStop(0.85, '#d8eefb')
-  grd.addColorStop(1, '#cfeaf8')
-  g.fillStyle = grd
-  g.fillRect(0, 0, 4, 256)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
-}
-
-/* =====================================================================
  * 轨道坐标系
  * ===================================================================== */
 function frames3D(track, groundY) {
@@ -223,6 +355,10 @@ export class Scene3D {
     this.ready = false
     this.failed = false
     this.quality = 'high'
+    this.showInk = true
+    this.skyDusk = 0
+    // 草地风动的时间 uniform：材质里 onBeforeCompile 拿的是这个对象的引用
+    this.windUniform = { value: 0 }
     this.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false
   }
 
@@ -261,7 +397,9 @@ export class Scene3D {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
 
     this.scene = new THREE.Scene()
-    this.scene.background = makeSkyTexture()
+    // 天空交给程序化天空球（sky.js）：云会缓慢流动，日落有方向感
+    this.sky = createSky({ radius: 1500, sunDir: SUN, fog: FOG })
+    this.scene.add(this.sky.mesh)
     this.scene.fog = new THREE.FogExp2(FOG, 0.0015)
     this.camera = new THREE.PerspectiveCamera(68, 1, 0.1, 4000)
     // 座舱挂在独立的「座椅」节点上，相机是座椅的子节点：
@@ -276,7 +414,33 @@ export class Scene3D {
     // 后处理链：只在速度快时提高 amount，静止时等于原图；低配直接用原生渲染
     if (this.quality !== 'low') {
       this.composer = new EffectComposer(this.renderer)
+
+      // 描边要读场景深度，给两个 ping-pong buffer 各挂一张 DepthTexture。
+      // 用两张而不是共用一张：RenderPass 写哪张、描边读哪张就在同一帧里决定，
+      // 共用一张会让「正在写入的 buffer」和「正在采样的深度纹理」是同一个附件，触发反馈环。
+      for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+        rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height)
+      }
+
       this.composer.addPass(new RenderPass(this.scene, this.camera))
+
+      this.inkPass = new ShaderPass(INK)
+      this.inkPass.uniforms.cameraNear.value = this.camera.near
+      this.inkPass.uniforms.cameraFar.value = this.camera.far
+      // 描边紧跟 RenderPass：只有这时 readBuffer 里的深度才是刚画完的这一帧。
+      // RenderPass 不交换 buffer，所以 readBuffer 就是它刚渲染进去的那张。
+      const inkRender = this.inkPass.render.bind(this.inkPass)
+      this.inkPass.render = (renderer, writeBuffer, readBuffer, delta, mask) => {
+        const dt = readBuffer.depthTexture
+        if (dt) this.inkPass.uniforms.tDepth.value = dt
+        inkRender(renderer, writeBuffer, readBuffer, delta, mask)
+      }
+      this.inkPass.setSize = (w, h) => this.inkPass.uniforms.resolution.value.set(w, h)
+      // 万一 resize 还没被调用过就先渲染，也不能让 texel 停在 1×1（会整屏乱描）
+      const buf = this.renderer.getDrawingBufferSize(new THREE.Vector2())
+      this.inkPass.setSize(buf.x, buf.y)
+      this.composer.addPass(this.inkPass)
+
       this.blurPass = new ShaderPass(RADIAL_BLUR)
       this.composer.addPass(this.blurPass)
       // 后处理最后一步才做色调映射 / sRGB 转换，否则 HDR 天空会直接过曝成白
@@ -323,7 +487,9 @@ export class Scene3D {
     this.hemi.intensity = dusk ? 0.55 : 0.9
     this.scene.fog.color.set(dusk ? 0x9a7f92 : FOG)
     this.renderer.toneMappingExposure = dusk ? 0.92 : 1.1
-    if (this.scene.background?.isTexture) this.scene.backgroundIntensity = dusk ? 0.42 : 1.0
+    // 天空球：dusk 目标值在 render() 里逐帧逼近，切换时天色是过渡过去的而不是跳变
+    this.skyDusk = dusk ? 1 : 0
+    if (this.sky) this.sky.uniforms.fogColor.value.set(dusk ? 0x9a7f92 : FOG)
     if (this.scene.environment) this.scene.environmentIntensity = dusk ? 0.45 : 0.9
   }
 
@@ -383,6 +549,12 @@ export class Scene3D {
     if (this.groups.posts) this.groups.posts.visible = posts
   }
 
+  /** 手绘描边 + 纸纹开关（低配没有后处理链，这里直接忽略） */
+  setInk(on) {
+    this.showInk = !!on
+    if (this.inkPass) this.inkPass.enabled = this.showInk
+  }
+
   /** 自由视角：yaw/pitch 为弧度，限幅避免转到座椅后面穿帮 */
   setLook(yaw = 0, pitch = 0) {
     this.targetYaw = clamp(yaw, -1.15, 1.15)
@@ -434,7 +606,7 @@ export class Scene3D {
       }),
       rail: new THREE.MeshStandardMaterial({
         map: rDiff, normalMap: rNor, roughnessMap: rArm, metalnessMap: rArm,
-        color: 0xc9402f,
+        color: ACCENT, // 钢轨的红和 2D 侧视图共用 palette.js 的强调红
         roughness: 0.62, metalness: 0.9,
       }),
       // 轨头顶面用亮钢，和红色轨腰分开才有真实钢轨的层次
@@ -449,10 +621,24 @@ export class Scene3D {
       steel: new THREE.MeshStandardMaterial({ color: 0xb3bdc7, roughness: 0.4, metalness: 0.92 }),
       concrete: new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.95, metalness: 0.0 }),
       // 树：实例几何 + instanceColor，不依赖 alpha 卡片，侧看也不会变成纸片
-      treeTrunk: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }),
+      treeTrunk: applyInkWeight(
+        applyTreeWind(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }), this.windUniform),
+        0.45
+      ),
       foliage: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }),
-      crown: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0, flatShading: true }),
-      decor: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
+      crown: applyInkWeight(
+        applyTreeWind(
+          new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0, flatShading: true }),
+          this.windUniform
+        ),
+        0.3
+      ),
+      decor: applyInkWeight(
+        new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, side: THREE.DoubleSide }),
+        0.35
+      ),
+      // 草丛/野花：标准材质 + 顶点风动（见 grass.js）
+      grass: createGrassMaterial(this.windUniform),
       // 远山用不受光照影响的材质：要不然每片山体法线不同，会出现一条条竖着的折面
       mountain: new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }),
       path: new THREE.MeshStandardMaterial({
@@ -469,8 +655,10 @@ export class Scene3D {
       carLight: new THREE.MeshStandardMaterial({ color: 0xfff6d0, roughness: 0.2, emissive: 0xfff0b0, emissiveIntensity: 0.6 }),
     }
 
-    // === HDR：既做环境反射，也直接当天空背景；低配跳过 5.4MB 的 HDR，用渐变兜底 ===
+    // === HDR：只做环境反射（天空已由天空球负责，不再拿它当背景）===
+    // 低配跳过 5.4MB 的 HDR：天空球和光照不依赖它，只是少了金属上的环境倒影
     if (this.quality === 'low') {
+      this.buildFallbackEnvironment()
       this.loadGroundMaps(texLoader)
       return
     }
@@ -479,14 +667,66 @@ export class Scene3D {
       if (!this.scene) return
       texture.mapping = THREE.EquirectangularReflectionMapping
       this.scene.environment = texture
-      this.scene.background = texture // 天空用这张 HDR（加载完前用渐变贴图兜底）
-      this.scene.backgroundBlurriness = 0.0
       // 若用户已切到黄昏，别用默认值覆盖
       this.setTimeOfDay(this.timeOfDay)
     })
 
     // === 地面贴图（可选，放进去就自动生效）===
     this.loadGroundMaps(texLoader)
+  }
+
+  /**
+   * 低配的环境反射兜底：一张 64×32 的程序化渐变（天顶蓝 → 地平线雾色 → 地面绿），
+   * 在太阳方向加一个 HDR 亮斑，交给 PMREMGenerator 预滤波。成本几乎为零，
+   * 但钢轨、车体这些金属件因此仍有带方向的反光，而不是一整块发闷的纯色。
+   */
+  buildFallbackEnvironment() {
+    const w = 64
+    const h = 32
+    const css = (n) => '#' + n.toString(16).padStart(6, '0')
+    const zenith = linearRGB('#2a5fc0')
+    const horizon = linearRGB(css(FOG))
+    const ground = linearRGB('#4f7a3f')
+    const data = new Uint16Array(w * h * 4)
+    const half = THREE.DataUtils.toHalfFloat
+    for (let j = 0; j < h; j++) {
+      // 等距柱状投影：v=0 是正下方，v=1 是正上方（和 three 的 equirectUv 一致）
+      const el = ((j + 0.5) / h - 0.5) * Math.PI
+      const sy = Math.sin(el)
+      const cr = Math.cos(el)
+      for (let i = 0; i < w; i++) {
+        const az = ((i + 0.5) / w - 0.5) * Math.PI * 2
+        const dx = Math.cos(az) * cr
+        const dz = Math.sin(az) * cr
+        let c
+        if (sy >= 0) {
+          const k = Math.pow(sy, 0.55)
+          c = horizon.map((v, n) => v + (zenith[n] - v) * k)
+        } else {
+          const k = Math.min(1, -sy * 3)
+          c = horizon.map((v, n) => v + (ground[n] - v) * k)
+        }
+        const sd = Math.max(0, dx * SUN[0] + sy * SUN[1] + dz * SUN[2])
+        const sun = Math.pow(sd, 24) * 6
+        const k = (j * w + i) * 4
+        data[k] = half(c[0] + sun)
+        data[k + 1] = half(c[1] + sun * 0.96)
+        data[k + 2] = half(c[2] + sun * 0.86)
+        data[k + 3] = half(1)
+      }
+    }
+    const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.HalfFloatType)
+    tex.mapping = THREE.EquirectangularReflectionMapping
+    tex.colorSpace = THREE.LinearSRGBColorSpace
+    tex.minFilter = tex.magFilter = THREE.LinearFilter
+    tex.needsUpdate = true
+    const pmrem = new THREE.PMREMGenerator(this.renderer)
+    this.envRT = pmrem.fromEquirectangular(tex)
+    this.scene.environment = this.envRT.texture
+    tex.dispose()
+    pmrem.dispose()
+    // 环境强度和 HDR 那条路保持一致（黄昏会调低）
+    this.setTimeOfDay(this.timeOfDay)
   }
 
   /**
@@ -559,29 +799,17 @@ export class Scene3D {
     const R = Math.max(380, Math.max(x1 - x0, z1 - z0) / 2 + 260)
 
     /* ---------- 起伏地形 ----------
-       轨道走廊（离轨道一定范围）压平到 y≈0，否则站台和低谷段会穿进地里；
-       远离轨道的地方用两层低频正弦叠出丘陵，树和支柱按同一函数贴地。 */
-    const gh = (x, z) => {
-      const base = 3.4 * Math.sin(x * 0.0055 + Math.cos(z * 0.004) * 1.4)
-        + 2.2 * Math.sin(z * 0.0081 - x * 0.0032)
-        + 1.1 * Math.sin((x + z) * 0.013 + 0.7)
-      // 到轨道中心线的最近距离：采样步长 6，够密又不会太慢
-      let d2 = Infinity
-      for (let i = 0; i < n; i += 6) {
-        const dx = P[i][0] - x
-        const dz = P[i][2] - z
-        const q = dx * dx + dz * dz
-        if (q < d2) d2 = q
-      }
-      const d = Math.sqrt(d2)
-      // 12m 内完全压平，之后平滑抬升到完整起伏
-      const t = clamp((d - 12) / 34, 0, 1)
-      return base * t * t * (3 - 2 * t)
-    }
+       高度场由 terrain.js 生成：三层值噪声 + 高斯丘，比原来那版 3 层正弦更像真地形。
+       轨道走廊（离轨道 12m 内）仍然压平到 y≈0，否则站台和低谷段会穿进地里；
+       树、支柱、野花都调同一个函数贴地，不会浮空也不会陷进坡里。 */
+    const seed = Math.abs(Math.round((track.len * 7919 + x0 * 131 + z1 * 977) % 999983)) || 7
+    const rnd = createRng(seed)
+    const gh = createHeightField({ cx, cz, R, path: P, seed })
 
     /* ---------- 地面（草地） ---------- */
     const ground = new Builder()
-    const GN = 80
+    // 网格要密一点：新高度场最高频是 0.029（波长约 34m），80 段会把它采成台阶
+    const GN = 110
     // 地面铺到远山外一点点就够：铺太远的话最外圈会被雾洗成一条发白的「透明带」，
     // 而地面边缘又正好被远山挡住。
     const RG = R * 1.15
@@ -674,68 +902,77 @@ export class Scene3D {
     // 先撒簇心再围绕簇心散布，避免均匀撒点看起来像一排篱笆
     const clusters = []
     for (let k = 0; k < Math.ceil(treeCount / 10); k++) {
-      const ang = Math.random() * Math.PI * 2
-      const rr = Math.sqrt(Math.random()) * R * 0.86
+      const ang = rnd() * Math.PI * 2
+      const rr = Math.sqrt(rnd()) * R * 0.86
       clusters.push({
         x: cx + Math.cos(ang) * rr,
         z: cz + Math.sin(ang) * rr,
-        spread: 7 + Math.random() * 13,
+        spread: 7 + rnd() * 13,
       })
     }
     let placed = 0
     for (let tries = 0; placed < treeCount && tries < 9000; tries++) {
       const cl = clusters[placed % clusters.length]
-      const ang = Math.random() * Math.PI * 2
-      const rr = Math.sqrt(Math.random()) * cl.spread
+      const ang = rnd() * Math.PI * 2
+      const rr = Math.sqrt(rnd()) * cl.spread
       const x = cl.x + Math.cos(ang) * rr
       const z = cl.z + Math.sin(ang) * rr
       if ((x - cx) ** 2 + (z - cz) ** 2 > (R * 0.95) ** 2) continue
       // 三档高度：少数参天树 + 多数中树 + 少量幼树
-      const roll = Math.random()
+      const roll = rnd()
       let h
-      if (roll < 0.12) h = 19 + Math.random() * 8      // 参天树 19~27m
-      else if (roll < 0.34) h = 4 + Math.random() * 4.5 // 幼树 4~8.5m
-      else h = 9 + Math.random() * 8                    // 中树 9~17m
+      if (roll < 0.12) h = 19 + rnd() * 8      // 参天树 19~27m
+      else if (roll < 0.34) h = 4 + rnd() * 4.5 // 幼树 4~8.5m
+      else h = 9 + rnd() * 8                    // 中树 9~17m
       // 树越高离轨道越远，树冠不会扫进第一人称视野
       const minD = 5.5 + h * 0.2
       if (near(x, z, minD * minD)) continue
       placed++
       treeSpots.push({
         x, z, gy: gh(x, z), h,
-        broad: Math.random() < 0.46,
-        r: h * (0.26 + Math.random() * 0.12),
+        broad: rnd() < 0.46,
+        r: h * (0.26 + rnd() * 0.12),
         trunkR: 0.14 + h * 0.017,
-        trunkH: 1.2 + h * (Math.random() < 0.5 ? 0.3 : 0.46),
-        lean: (Math.random() - 0.5) * 0.1,
-        rot: Math.random() * Math.PI * 2,
-        layers: 4 + Math.floor(Math.random() * 3),       // 针叶树锥层数
-        blobs: 6 + Math.floor(Math.random() * 4),        // 阔叶树冠团块数，多而小块更自然
+        trunkH: 1.2 + h * (rnd() < 0.5 ? 0.3 : 0.46),
+        lean: (rnd() - 0.5) * 0.1,
+        rot: rnd() * Math.PI * 2,
+        layers: 4 + Math.floor(rnd() * 3),       // 针叶树锥层数
+        blobs: 6 + Math.floor(rnd() * 4),        // 阔叶树冠团块数，多而小块更自然
       })
     }
 
-    // 轨道旁散落石块与野花：都是合并进同一批 mesh 的小面片，不增加 draw call
-    const flowerCols = ['#f6d76b', '#f3a4b5', '#ffffff', '#b9a0e8']
-    for (let i = 0; i < 900; i++) {
-      const p = P[Math.floor(Math.random() * (n - 1))]
-      const a = Math.random() * Math.PI * 2
-      const d = 4 + Math.random() * 26
+    // 轨道旁散落的石块（野花改由 grass.js 长成真正的草，不再是贴地的彩色方块）
+    for (let i = 0; i < 420; i++) {
+      const p = P[Math.floor(rnd() * (n - 1))]
+      const a = rnd() * Math.PI * 2
+      const d = 4 + rnd() * 26
       const x = p[0] + Math.cos(a) * d
       const z = p[2] + Math.sin(a) * d
-      if (Math.random() < 0.24) {
-        const s = 0.07 + Math.random() * 0.16
-        const gy = gh(x, z)
-        const rock = hex(['#6d6459', '#7a6f61', '#5b554c'][Math.floor(Math.random() * 3)])
-        decorB.box([x, gy + s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
-      } else {
-        const c = hex(flowerCols[Math.floor(Math.random() * flowerCols.length)])
-        const s = 0.04 + Math.random() * 0.05
-        const gy = gh(x, z) + 0.07
-        decorB.quad(
-          [x - s, gy, z], [x + s, gy, z],
-          [x + s, gy, z + s], [x - s, gy, z + s],
-          c, [[0, 0], [1, 0], [1, 1], [0, 1]]
-        )
-      }
+      const s = 0.07 + rnd() * 0.16
+      const gy = gh(x, z)
+      const rock = hex(['#6d6459', '#7a6f61', '#5b554c'][Math.floor(rnd() * 3)])
+      decorB.box([x, gy + s * 0.35, z], [s, 0, 0], [0, s * 0.7, 0], [0, 0, s * 0.8], rock, 1)
+    }
+
+    /* ---------- 草丛与野花 ----------
+       沿轨道生成一条草带，只覆盖镜头两侧 26m（再远就被雾和树挡住，白花顶点）。
+       整条带是一个 mesh、一个 draw call；低配减密度。 */
+    const grassDensity = this.quality === 'low' ? 0.35 : this.quality === 'mid' ? 0.62 : 1
+    const grassGeo = buildGrassGeometry({
+      path: P,
+      step: F.step,
+      gh,
+      inner: 3.6,
+      outer: 26,
+      density: grassDensity,
+      seed: seed + 17,
+    })
+    if (grassGeo) {
+      const grassMesh = new THREE.Mesh(grassGeo, this.mats.grass)
+      grassMesh.frustumCulled = false
+      grassMesh.receiveShadow = this.quality !== 'low'
+      scene.add(grassMesh)
+      this.groups.grass = grassMesh
     }
 
     /* ---------- 树：实例化几何，任何角度都有体积，不再有 alpha 纸片穿帮 ----------
@@ -748,6 +985,7 @@ export class Scene3D {
     const trunkMesh = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(0.72, 1, 1, 6), this.mats.treeTrunk, treeSpots.length
     )
+    const trunkWind = new Float32Array(treeSpots.length * 2)
     treeSpots.forEach((t, i) => {
       dummy.position.set(
         t.x + t.lean * t.trunkH * 0.3,
@@ -758,10 +996,13 @@ export class Scene3D {
       dummy.scale.set(t.trunkR, t.trunkH, t.trunkR)
       dummy.updateMatrix()
       trunkMesh.setMatrixAt(i, dummy.matrix)
-      const shade = 0.82 + Math.random() * 0.3
+      trunkWind[i * 2] = t.gy
+      trunkWind[i * 2 + 1] = t.h
+      const shade = 0.82 + rnd() * 0.3
       col.setRGB(0.34 * shade, 0.24 * shade, 0.16 * shade)
       trunkMesh.setColorAt(i, col)
     })
+    trunkMesh.geometry.setAttribute('aWind', new THREE.InstancedBufferAttribute(trunkWind, 2))
     trunkMesh.instanceMatrix.needsUpdate = true
     if (trunkMesh.instanceColor) trunkMesh.instanceColor.needsUpdate = true
     trunkMesh.castShadow = shadowOK
@@ -776,6 +1017,7 @@ export class Scene3D {
     const needleMesh = new THREE.InstancedMesh(
       new THREE.ConeGeometry(1, 1, 7, 1), this.mats.crown, needleCount
     )
+    const needleWind = new Float32Array(needleCount * 2)
     let ni = 0
     for (const t of needleSpots) {
       const crownBase = t.gy + t.trunkH * 0.55
@@ -793,11 +1035,14 @@ export class Scene3D {
         dummy.scale.set(layerR, layerH, layerR)
         dummy.updateMatrix()
         needleMesh.setMatrixAt(ni, dummy.matrix)
-        col.set(needleCols[Math.floor(Math.random() * needleCols.length)])
-        col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.06 + f * 0.04)
+        needleWind[ni * 2] = t.gy
+        needleWind[ni * 2 + 1] = t.h
+        col.set(needleCols[Math.floor(rnd() * needleCols.length)])
+        col.offsetHSL(0, 0, (rnd() - 0.5) * 0.06 + f * 0.04)
         needleMesh.setColorAt(ni++, col)
       }
     }
+    needleMesh.geometry.setAttribute('aWind', new THREE.InstancedBufferAttribute(needleWind, 2))
     needleMesh.instanceMatrix.needsUpdate = true
     if (needleMesh.instanceColor) needleMesh.instanceColor.needsUpdate = true
     needleMesh.castShadow = shadowOK
@@ -810,28 +1055,32 @@ export class Scene3D {
     const leafMesh = new THREE.InstancedMesh(
       new THREE.IcosahedronGeometry(1, 1), this.mats.crown, leafCount
     )
+    const leafWind = new Float32Array(leafCount * 2)
     let li = 0
     for (const t of leafSpots) {
       const cy = t.gy + t.trunkH + t.h * 0.26
       for (let b = 0; b < t.blobs; b++) {
         const a = (b / t.blobs) * Math.PI * 2 + t.rot
-        const spread = t.r * (0.3 + Math.random() * 0.3)
-        const by = cy + (Math.random() - 0.5) * t.h * 0.34
-        const br = t.r * (0.4 + Math.random() * 0.26)
+        const spread = t.r * (0.3 + rnd() * 0.3)
+        const by = cy + (rnd() - 0.5) * t.h * 0.34
+        const br = t.r * (0.4 + rnd() * 0.26)
         dummy.position.set(
           t.x + Math.cos(a) * spread + t.lean * t.h * 0.4,
           by,
           t.z + Math.sin(a) * spread
         )
-        dummy.rotation.set(Math.random(), Math.random() * Math.PI, Math.random() * 0.5)
-        dummy.scale.set(br, br * (0.72 + Math.random() * 0.35), br * (0.85 + Math.random() * 0.3))
+        dummy.rotation.set(rnd(), rnd() * Math.PI, rnd() * 0.5)
+        dummy.scale.set(br, br * (0.72 + rnd() * 0.35), br * (0.85 + rnd() * 0.3))
         dummy.updateMatrix()
         leafMesh.setMatrixAt(li, dummy.matrix)
-        col.set(leafCols[Math.floor(Math.random() * leafCols.length)])
-        col.offsetHSL(0, 0, (Math.random() - 0.5) * 0.08 + (by > cy ? 0.03 : -0.02))
+        leafWind[li * 2] = t.gy
+        leafWind[li * 2 + 1] = t.h
+        col.set(leafCols[Math.floor(rnd() * leafCols.length)])
+        col.offsetHSL(0, 0, (rnd() - 0.5) * 0.08 + (by > cy ? 0.03 : -0.02))
         leafMesh.setColorAt(li++, col)
       }
     }
+    leafMesh.geometry.setAttribute('aWind', new THREE.InstancedBufferAttribute(leafWind, 2))
     leafMesh.instanceMatrix.needsUpdate = true
     if (leafMesh.instanceColor) leafMesh.instanceColor.needsUpdate = true
     leafMesh.castShadow = shadowOK
@@ -846,24 +1095,18 @@ export class Scene3D {
 
     /* ---------- 远山（两层：近处草丘 + 远处雾山） ---------- */
     const mountainB = new Builder()
-    // 山脚统一扎到 -40，这样山体把地面边缘完全挡住，水平线上不会有缝
-    const addRidge = (radius, hBase, hVar, seed, colHex) => {
-      const MS = 72
-      const hs = []
-      for (let k = 0; k < MS; k++) hs.push(hBase + hVar * Math.abs(Math.sin(k * 0.37 + seed)) + hVar * 0.45 * Math.random())
-      const col = hex(colHex)
-      for (let k = 0; k < MS; k++) {
-        const a1 = (k / MS) * Math.PI * 2
-        const a2 = ((k + 1) / MS) * Math.PI * 2
-        const b1 = [cx + Math.cos(a1) * radius, -40, cz + Math.sin(a1) * radius]
-        const b2 = [cx + Math.cos(a2) * radius, -40, cz + Math.sin(a2) * radius]
-        const t1 = [b1[0], hs[k], b1[2]]
-        const t2 = [b2[0], hs[(k + 1) % MS], b2[2]]
-        mountainB.quad(b1, b2, t2, t1, col, [[0, 0], [1, 0], [1, 1], [0, 1]])
-      }
-    }
-    addRidge(R * 0.72, 8, 18, 0, '#9ec57f') // 近处草地上的小丘
-    addRidge(R * 1.12, 22, 34, 2.3, '#8fabc0') // 远处的雾山（正好压在地面边缘上）
+    // 山脚统一扎到 -40，这样山体把地面边缘完全挡住，水平线上不会有缝。
+    // 山脊高度沿圆周由噪声起伏（terrain.js），不再是原来那圈等高的竖直墙面。
+    buildMountainRing(mountainB, {
+      cx, cz, radius: R * 0.72, height: 20, base: -40,
+      seg: 140, rows: 4, spread: 0.6, seed: seed + 3,
+      low: '#79a862', high: '#a8cf86',
+    }) // 近处草地上的小丘
+    buildMountainRing(mountainB, {
+      cx, cz, radius: R * 1.12, height: 46, base: -40,
+      seg: 180, rows: 6, spread: 0.42, seed: seed + 9,
+      low: '#7d94a8', high: '#b8cee0', snow: '#e9f4fc',
+    }) // 远处的雾山（裙摆往外扩，正好压住地面边缘）
     const mountainMesh = new THREE.Mesh(mountainB.geometry(), this.mats.mountain)
     mountainMesh.frustumCulled = false
     scene.add(mountainMesh)
@@ -1121,6 +1364,17 @@ export class Scene3D {
 
     // 径向模糊随速度上升；composer 不可用时退回直接渲染
     if (this.blurPass) this.blurPass.uniforms.amount.value = this.reduceMotion ? 0 : clamp((v - 10) / 30, 0, 1) * 0.075
+    if (this.windUniform) this.windUniform.value = tt
+
+    // 天空球跟着相机走，云按时间缓慢漂移，黄昏/白天之间做平滑过渡
+    if (this.sky) {
+      // 相机是 seat 的子节点，local position 恒为 0；直接用上面算好的眼点世界坐标
+      this.sky.mesh.position.set(eye[0], eye[1], eye[2])
+      const u = this.sky.uniforms
+      u.time.value = tt
+      u.dusk.value += ((this.skyDusk || 0) - u.dusk.value) * 0.045
+    }
+
     if (this.composer) this.composer.render()
     else this.renderer.render(this.scene, this.camera)
   }
@@ -1168,8 +1422,19 @@ export class Scene3D {
     }
     this.seat = null
     this.camera = null
+    if (this.sky) {
+      this.scene?.remove(this.sky.mesh)
+      this.sky.mesh.geometry.dispose()
+      this.sky.material.dispose()
+      this.sky.uniforms.washTex.value?.dispose()
+      this.sky = null
+    }
     if (this.scene?.background?.dispose) this.scene.background.dispose()
     this.scene?.environment?.dispose?.()
+    if (this.envRT) {
+      this.envRT.dispose()
+      this.envRT = null
+    }
     this.composer?.dispose?.()
     this.composer = null
     this.blurPass = null

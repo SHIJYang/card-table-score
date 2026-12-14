@@ -62,6 +62,7 @@ export class CoasterEngine {
     this.showMini = true
     this.showRails = true
     this.showPosts = true
+    this.showInk = true
     this.timeOfDay = 'day'
     this.clickT = 0
     this.last = 0
@@ -184,9 +185,10 @@ export class CoasterEngine {
     const dy = e.clientY - this.look.y
     this.look.x = e.clientX
     this.look.y = e.clientY
-    // 拖右看右、拖下看上；按画布尺寸归一，不同屏幕手感一致
+    // 抓着画面拖（和画布上的 grab 光标一致）：拖右画面往右走、视线往左；拖下画面往下走、视线往上。
+    // 横向和纵向必须是同一套手感 —— 之前横向是「拖右看右」、纵向是「拖下看上」，两个方向对不上。
     const unit = Math.min(this.W || 1, this.H || 1)
-    this.look.yaw -= (dx / unit) * 1.8
+    this.look.yaw += (dx / unit) * 1.8
     this.look.pitch += (dy / unit) * 1.2
     this.look.yaw = Math.max(-1.15, Math.min(1.15, this.look.yaw))
     this.look.pitch = Math.max(-0.7, Math.min(0.7, this.look.pitch))
@@ -246,6 +248,7 @@ export class CoasterEngine {
         this.scene3d.resize(this.W, this.H)
         if (this.scene3d.track !== this.track) this.scene3d.build(this.track, this.groundY)
         this.scene3d.setShow({ rails: this.showRails, posts: this.showPosts })
+        this.scene3d.setInk(this.showInk)
       } catch (err) {
         console.warn('[coaster] 3D 场景构建失败', err)
       }
@@ -423,6 +426,12 @@ export class CoasterEngine {
     this.emit()
   }
 
+  setInk(on) {
+    this.showInk = on
+    this.scene3d.setInk(on)
+    this.emit()
+  }
+
   setSound(on) {
     this.audio.setEnabled(on)
     this.emit()
@@ -514,6 +523,7 @@ export class CoasterEngine {
       showMini: this.showMini,
       showRails: this.showRails,
       showPosts: this.showPosts,
+      showInk: this.showInk,
       soundOn: this.audio.enabled,
       timeOfDay: this.timeOfDay,
       trackLen: this.track ? Math.round(this.track.len) : 0,

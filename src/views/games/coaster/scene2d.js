@@ -9,6 +9,7 @@
  */
 import { DS, trainPos, zAt } from './geometry'
 import { CAR_GAP, LEAD_OFF } from './ride'
+import { PAPER, INK, ACCENT } from './palette'
 
 const CAR_COLORS = ['#ffc93c', '#3d9df2', '#2fbf8a']
 
@@ -96,9 +97,9 @@ export class Scene2D {
 
     /* 纸底：一张干净的草稿纸，让红色手绘轨道成为唯一主角 */
     const paper = b.createLinearGradient(0, 0, 0, H)
-    paper.addColorStop(0, '#fbfaf6')
-    paper.addColorStop(0.65, '#f6f5ef')
-    paper.addColorStop(1, '#eeefe8')
+    paper.addColorStop(0, PAPER[0])
+    paper.addColorStop(0.65, PAPER[1])
+    paper.addColorStop(1, PAPER[2])
     b.fillStyle = paper
     b.fillRect(0, 0, W, H)
 
@@ -233,7 +234,7 @@ export class Scene2D {
         z,
         s0: (a - i0) * DS,
         s1: (b - i0) * DS,
-        rail: mixHex('#d6342c', '#c4e3f4', fade),
+        rail: mixHex(ACCENT, '#c4e3f4', fade),
         tie: mixHex('#8b1e19', '#c4e3f4', fade),
         post: `rgba(110,125,138,${(0.55 * (1 - fade)).toFixed(2)})`,
       })
@@ -341,7 +342,7 @@ export class Scene2D {
       const [px, py] = this.toScreen(eng, R.xs[j], R.ys[j])
       ctx.fillRect(px - 0.12 * s, ry, 0.24 * s, Math.max(0, py - ry - 0.3 * s))
     }
-    ctx.fillStyle = '#2d3e4f'
+    ctx.fillStyle = INK
     post(0)
     post(jEnd)
     ctx.fillRect(rx0, ry, rx1 - rx0, 0.5 * s)
@@ -351,7 +352,7 @@ export class Scene2D {
     ctx.fillRect(rx0 - 0.2 * s, ry - 0.38 * s, rx1 - rx0 + 0.4 * s, 0.1 * s)
     // 终点旗
     const [ex, ey] = this.toScreen(eng, R.xs[R.i1], R.ys[R.i1])
-    ctx.fillStyle = '#2d3e4f'
+    ctx.fillStyle = INK
     ctx.fillRect(ex - 0.1 * s, ey - 4 * s, 0.2 * s, 4 * s)
     const fs = 0.6 * s
     for (let r = 0; r < 2; r++) {
@@ -676,7 +677,7 @@ export class Scene2D {
       ctx.lineWidth = 5
       ctx.lineCap = 'round'
       ctx.lineJoin = 'round'
-      ctx.strokeStyle = '#d6342c'
+      ctx.strokeStyle = ACCENT
       ctx.beginPath()
       eng.raw.forEach((p, i) => {
         const [x, y] = this.toScreen(eng, p.x, p.y)
@@ -740,7 +741,7 @@ export class Scene2D {
     for (const k of chunks) {
       for (const [col, w, cap] of [
         ['rgba(255,255,255,.95)', 4.6, 'butt'],
-        ['#d6342c', 2.2, 'round'],
+        [ACCENT, 2.2, 'round'],
       ]) {
         g.strokeStyle = col
         g.lineWidth = w
@@ -756,7 +757,7 @@ export class Scene2D {
     }
     // 站台与终点旗
     const [sx, sy] = P(0)
-    g.fillStyle = '#2d3e4f'
+    g.fillStyle = INK
     g.fillRect(sx - 4, sy - 7, 8, 2.5)
     const [ex, ey] = P(t.n - 1)
     g.fillRect(ex - 0.6, ey - 9, 1.2, 9)

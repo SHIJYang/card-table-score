@@ -59,6 +59,18 @@
           <circle cx="12" cy="12" r="2.6" />
         </svg>
       </button>
+      <button
+        v-if="state.pov3d"
+        class="hb tog"
+        :class="{ off: !state.showInk }"
+        title="显示 / 隐藏手绘描边"
+        @click="toggleInk"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 20l4-1L19 8l-3-3L5 16z" />
+          <path d="M14 5l4 4" />
+        </svg>
+      </button>
       <button class="hb" :title="state.timeOfDay === 'dusk' ? '切换到白天' : '切换到黄昏'" @click="toggleTime">
         {{ state.timeOfDay === 'dusk' ? '☾' : '☀' }}
       </button>
@@ -264,6 +276,10 @@ function toggleRails() {
 
 function togglePosts() {
   engine?.setPosts(!state.showPosts)
+}
+
+function toggleInk() {
+  engine?.setInk(!state.showInk)
 }
 
 function toggleFreeLook() {

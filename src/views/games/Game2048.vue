@@ -71,6 +71,11 @@ const movedCells = ref(new Set());
 const mergedCells = ref(new Set());
 const boardRef = ref(null);
 
+// 移动节奏控制：避免连续操作在动画延迟内重复生成方块
+let moveTimer = null;
+let pendingGenerate = false;
+let winShown = false;
+
 // 触摸相关状态
 const touchStartX = ref(0);
 const touchStartY = ref(0);
@@ -79,6 +84,11 @@ const touchEndY = ref(0);
 
 // 初始化游戏
 const initGame = () => {
+  if (moveTimer) {
+    clearTimeout(moveTimer);
+    moveTimer = null;
+  }
+
   // 创建4x4空网格
   grid.value = Array(4)
     .fill()
@@ -86,6 +96,8 @@ const initGame = () => {
   score.value = 0;
   isGameOver.value = false;
   isWin.value = false;
+  pendingGenerate = false;
+  winShown = false;
   movedCells.value.clear();
   mergedCells.value.clear();
 
@@ -303,6 +315,7 @@ const move = (direction) => {
 
   // 记录移动的单元格
   if (moved) {
+    pendingGenerate = true;
     for (let i = 0; i < 4; i++) {
       for (let j = 0; j < 4; j++) {
         if (originalGrid[i][j] !== grid.value[i][j] && grid.value[i][j] !== 0) {
@@ -315,9 +328,29 @@ const move = (direction) => {
   return moved;
 };
 
+// 如果上一次移动还在等动画，先把新方块补上，再处理下一次输入
+const flushPendingMove = () => {
+  if (!moveTimer) return;
+  clearTimeout(moveTimer);
+  moveTimer = null;
+  afterMove();
+};
+
+const scheduleAfterMove = () => {
+  if (!pendingGenerate) return;
+  if (moveTimer) clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => {
+    moveTimer = null;
+    afterMove();
+  }, 100);
+};
+
 // 处理键盘事件
 const handleKeyDown = (e) => {
-  if (isGameOver.value) return;
+  if (isGameOver.value || isWin.value) return;
+
+  flushPendingMove();
+  if (isGameOver.value || isWin.value) return;
 
   let moved = false;
   switch (e.key) {
@@ -339,28 +372,27 @@ const handleKeyDown = (e) => {
       break;
   }
 
-  if (moved) {
-    setTimeout(afterMove, 100); // 等待动画完成
-  }
+  if (moved) scheduleAfterMove();
 };
 
 // 移动后操作
 const afterMove = () => {
-  if (movedCells.value.size > 0) {
-    // 生成新数字
-    const canGenerate = generateRandomNumber();
+  if (!pendingGenerate) return;
+  pendingGenerate = false;
 
-    // 检查是否获胜
-    checkWin();
+  // 生成新数字
+  const canGenerate = generateRandomNumber();
 
-    // 检查游戏是否结束
-    if (!canGenerate && !hasPossibleMoves()) {
-      isGameOver.value = true;
-      // 更新最高分
-      if (score.value > highScore.value) {
-        highScore.value = score.value;
-        localStorage.setItem("2048_highScore", highScore.value.toString());
-      }
+  // 检查是否获胜
+  checkWin();
+
+  // 检查游戏是否结束
+  if (!canGenerate && !hasPossibleMoves()) {
+    isGameOver.value = true;
+    // 更新最高分
+    if (score.value > highScore.value) {
+      highScore.value = score.value;
+      localStorage.setItem("2048_highScore", highScore.value.toString());
     }
   }
 };
@@ -370,7 +402,11 @@ const checkWin = () => {
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
       if (grid.value[i][j] >= 2048) {
-        isWin.value = true;
+        // 胜利提示只弹一次，点继续后不再重复打扰
+        if (!winShown) {
+          winShown = true;
+          isWin.value = true;
+        }
         // 更新最高分
         if (score.value > highScore.value) {
           highScore.value = score.value;
@@ -423,11 +459,13 @@ const hasPossibleMoves = () => {
 // 重新开始游戏
 const resetGame = () => {
   initGame();
+  boardRef.value?.focus();
 };
 
 // 继续游戏（关闭胜利提示）
 const continueGame = () => {
   isWin.value = false;
+  boardRef.value?.focus();
 };
 
 // 触摸事件处理
@@ -441,7 +479,10 @@ const handleTouchMove = (e) => {
 };
 
 const handleTouchEnd = (e) => {
-  if (isGameOver.value) return;
+  if (isGameOver.value || isWin.value) return;
+
+  flushPendingMove();
+  if (isGameOver.value || isWin.value) return;
 
   touchEndX.value = e.changedTouches[0].clientX;
   touchEndY.value = e.changedTouches[0].clientY;
@@ -454,22 +495,16 @@ const handleTouchEnd = (e) => {
   if (Math.abs(diffX) > Math.abs(diffY)) {
     // 水平滑动
     if (Math.abs(diffX) > minSwipeDistance) {
-      if (diffX > 0) {
-        move("right");
-      } else {
-        move("left");
-      }
-      setTimeout(afterMove, 100);
+      const moved =
+        diffX > 0 ? move("right") : move("left");
+      if (moved) scheduleAfterMove();
     }
   } else {
     // 垂直滑动
     if (Math.abs(diffY) > minSwipeDistance) {
-      if (diffY > 0) {
-        move("down");
-      } else {
-        move("up");
-      }
-      setTimeout(afterMove, 100);
+      const moved =
+        diffY > 0 ? move("down") : move("up");
+      if (moved) scheduleAfterMove();
     }
   }
 };
@@ -491,9 +526,13 @@ onMounted(() => {
   window.addEventListener("keydown", handleKeyDown);
 });
 
-// 组件卸载时移除事件监听
+// 组件卸载时清理监听与未完成的移动
 onUnmounted(() => {
   window.removeEventListener("keydown", handleKeyDown);
+  if (moveTimer) {
+    clearTimeout(moveTimer);
+    moveTimer = null;
+  }
 });
 </script>
 <style scoped>
