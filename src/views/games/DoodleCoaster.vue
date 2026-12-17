@@ -9,66 +9,19 @@
     <!-- 高速时的放射状速度线 -->
     <div v-show="state.pov3d" class="speed-lines" :style="{ opacity: speedOpacity }"></div>
 
-    <!-- 顶部工具条 -->
+    <!-- 顶部工具条：只留 重画 / 小地图 / 太阳 / 声音 / 关于 -->
     <div class="hud">
       <div class="brand"><i></i><span>涂鸦过山车</span></div>
       <button v-if="state.hasTrack" class="hb" title="重新画" @click="reset">↺</button>
       <button
-        v-if="state.pov3d"
-        class="hb tog"
-        :class="{ off: !state.showRails }"
-        title="显示 / 隐藏轨道"
-        @click="toggleRails"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M8 3v18M16 3v18M8 7.5h8M8 12h8M8 16.5h8" />
-        </svg>
-      </button>
-      <button
-        v-if="state.pov3d"
-        class="hb tog"
-        :class="{ off: !state.showPosts }"
-        title="显示 / 隐藏支柱"
-        @click="togglePosts"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M3 7c5-4 13-4 18 0M7.5 5.2V20M16.5 5.2V20M4 20.5h16" />
-        </svg>
-      </button>
-      <button
-        v-if="state.pov3d"
         class="hb tog"
         :class="{ off: !state.showMini }"
-        title="显示 / 隐藏迷你地图"
+        title="迷你地图（骑行时显示）"
         @click="toggleMini"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
           <path d="M3 6.5l5.5-2.5 7 2.5L21 4v13.5L15.5 20l-7-2.5L3 20z" />
           <path d="M8.5 4v13.5M15.5 6.5V20" />
-        </svg>
-      </button>
-      <button
-        v-if="state.pov3d"
-        class="hb tog"
-        :class="{ off: !state.freeLook }"
-        :title="state.freeLook ? '视角已锁定 · 点此恢复松手回正' : '松手回正中 · 点此锁定视角'"
-        @click="toggleFreeLook"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-          <circle cx="12" cy="12" r="2.6" />
-        </svg>
-      </button>
-      <button
-        v-if="state.pov3d"
-        class="hb tog"
-        :class="{ off: !state.showInk }"
-        title="显示 / 隐藏手绘描边"
-        @click="toggleInk"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 20l4-1L19 8l-3-3L5 16z" />
-          <path d="M14 5l4 4" />
         </svg>
       </button>
       <button class="hb" :title="state.timeOfDay === 'dusk' ? '切换到白天' : '切换到黄昏'" @click="toggleTime">
@@ -77,13 +30,33 @@
       <button class="hb sound" :title="state.soundOn ? '关闭音效' : '打开音效'" @click="toggleSound">
         {{ state.soundOn ? '🔈' : '🔇' }}
       </button>
+      <button class="hb" title="关于" @click="aboutOpen = true">?</button>
     </div>
+
+    <!-- 关于 -->
+    <transition name="fade">
+      <div v-if="aboutOpen" class="ov" @click.self="aboutOpen = false">
+        <div class="card about">
+          <p class="kick">关于</p>
+          <h2 class="name">涂鸦过山车 · 月牙湾</h2>
+          <ul class="about-list">
+            <li>在草稿纸上画一条线，它就会变成一条真正的轨道。</li>
+            <li>画布下方<b style="color:#3a7890">蓝色区域是海</b>：把线画到地平线以下，过山车会冲进海里；陆地上画低会贴着沙面走。</li>
+            <li>点「出发」后进入第一人称：拖拽画面可以转头看四周。</li>
+            <li>右上角：↺ 重画 · 小地图 · ☀/☾ 白天与黄昏 · 声音 · 关于。</li>
+          </ul>
+          <div class="btns">
+            <button class="btn wide red" @click="aboutOpen = false">知道了</button>
+          </div>
+        </div>
+      </div>
+    </transition>
 
     <!-- 开场提示 -->
     <transition name="fade">
       <div v-if="!state.hasTrack && !drawing" class="hint">
         <h1>一笔画出<br />你的过山车</h1>
-        <p>画一条线，它就会变成一条真的轨道。</p>
+        <p>画一条线，它就会变成一条真的轨道。蓝色是海：在蓝色区把线画低，就会冲进水里。</p>
         <svg class="pen" viewBox="0 0 150 60">
           <path
             d="M5 50 C25 50 30 8 52 8 C72 8 66 38 54 38 C40 38 46 16 66 16 C86 16 92 50 108 50 C122 50 128 28 145 28"
@@ -163,10 +136,7 @@ const state = reactive({
   mode: 'draw',
   hasTrack: false,
   pov3d: false,
-  freeLook: false,
   showMini: true,
-  showRails: true,
-  showPosts: true,
   soundOn: true,
   trackLen: 0,
   shareUrl: '',
@@ -177,6 +147,7 @@ const drawing = ref(false)
 const speed = ref(0)
 const speedOpacity = computed(() => Math.min(0.42, Math.max(0, (speed.value - 12) / 60)))
 const toast = ref('')
+const aboutOpen = ref(false)
 let toastTimer = 0
 let engine = null
 let ro = null
@@ -268,24 +239,6 @@ function save() {
 
 function toggleMini() {
   engine?.setMini(!state.showMini)
-}
-
-function toggleRails() {
-  engine?.setRails(!state.showRails)
-}
-
-function togglePosts() {
-  engine?.setPosts(!state.showPosts)
-}
-
-function toggleInk() {
-  engine?.setInk(!state.showInk)
-}
-
-function toggleFreeLook() {
-  const next = !state.freeLook
-  engine?.setFreeLook(next)
-  flash(next ? '视角已锁定，松手后保持方向' : '松手后视角自动回正')
 }
 
 function toggleSound() {
@@ -776,5 +729,22 @@ async function copyLink() {
   .brand span {
     display: none;
   }
+}
+.card.about {
+  align-self: center;
+  margin: auto 0;
+}
+.about-list {
+  margin: 0 0 16px;
+  padding: 0 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.85;
+  color: #33424f;
+}
+.about-list li {
+  margin-bottom: 6px;
+}
+.about-list b {
+  font-weight: 800;
 }
 </style>

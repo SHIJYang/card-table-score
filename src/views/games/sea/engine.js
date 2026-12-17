@@ -13,6 +13,7 @@ import { Wake } from './wake.js';
 import { Caustics } from './caustics.js';
 import { Underwater } from './underwater.js';
 import { Post } from './post.js';
+import { BayCoaster } from '../coaster3d/world.js';
 
 const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
 const FR = GPUShaderStage.FRAGMENT;
@@ -25,8 +26,9 @@ function halton(i, b) {
 }
 
 export class SeaEngine {
-  constructor(canvas) {
+  constructor(canvas, opts = {}) {
     this.canvas = canvas;
+    this.opts = opts;
     this.running = false;
     this.time = 0;
     this.frameIndex = 0;
@@ -42,10 +44,10 @@ export class SeaEngine {
     this._frames = 0;
   }
 
-  static async create(canvas) {
+  static async create(canvas, opts = {}) {
     const gpu = await initGPU(canvas);
     if (gpu.error) return { error: gpu.error };
-    const e = new SeaEngine(canvas);
+    const e = new SeaEngine(canvas, opts);
     try {
       e._init(gpu);
     } catch (err) {
@@ -105,6 +107,8 @@ export class SeaEngine {
     this.caustics = new Caustics(device);
     this.uw = new Underwater(device);
     this.post = new Post(device, L, format);
+    // 海湾过山车（可选子系统：轨道 / 树木 / 车厢 / 骑行 / 水花）
+    this.coaster = this.opts.coaster ? new BayCoaster(device, L, this.formats, this.scene, this.opts.levelKey, this.opts.themeKey) : null;
 
     this.shadowTex = device.createTexture({
       label: 'shadow', size: [SHADOW_SIZE, SHADOW_SIZE], format: 'depth32float',
@@ -187,6 +191,9 @@ export class SeaEngine {
   }
 
   _camera() {
+    // 过山车非环绕机位（跟随 / 第一视角）优先
+    const rc = this.coaster?.camera();
+    if (rc) return rc;
     const c = this.cam;
     const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
     const eye = [c.target[0] + c.dist * Math.sin(c.yaw) * cp, c.target[1] + c.dist * sp, c.target[2] + c.dist * Math.cos(c.yaw) * cp];
@@ -205,10 +212,14 @@ export class SeaEngine {
     this.frameIndex++;
     this._resize();
 
+    // 过山车推进（骑行物理 / 车厢顶点 / 水花粒子）
+    if (this.coaster) this.coaster.update(sdt, this.time);
     const w = this.w, h = this.h;
     const cam = this._camera();
-    const proj = mat4.perspectiveRevZ(mat4.create(), (55 * Math.PI) / 180, w / h, CFG.near, CFG.far);
-    const view = mat4.lookAt(mat4.create(), cam.eye, cam.target, [0, 1, 0]);
+    if (this.coaster) this.coaster.buildSplash(cam, sdt);
+    const coLead = this.coaster?.lead?.p ?? null;
+    const proj = mat4.perspectiveRevZ(mat4.create(), ((cam.fov ?? 55) * Math.PI) / 180, w / h, CFG.near, CFG.far);
+    const view = mat4.lookAt(mat4.create(), cam.eye, cam.target, cam.up ?? [0, 1, 0]);
     const vp = mat4.mul(mat4.create(), proj, view);
     const invVP = mat4.invert(mat4.create(), vp);
     const jx = (halton((this.frameIndex % 8) + 1, 2) - 0.5) * 2 / w;
@@ -269,11 +280,11 @@ export class SeaEngine {
     F.v4('shore2', CFG.gamma, CFG.breakSpan, CFG.swashOvershoot, CFG.turbidity);
     F.v4('boat', boat[0], boat[1], boat[2], boat[3]);
     F.v4('jitter', jx, jy, this.frameIndex, 0);
-    F.v4('horizon', wakeCenter[0], wakeCenter[1], 0, 0);
+    F.v4('horizon', wakeCenter[0], wakeCenter[1], this.coaster?.blast ?? 0, 0);
     F.v4('region', CFG.regionCenter[0], CFG.regionCenter[1], CFG.dirMapExtent, CFG.shoreN * CFG.shoreCell);
     F.v4('extra', CFG.gustAmount, CFG.slickAmount, CFG.streakAmount, CFG.causticStrength);
-    F.v4('extra2', CFG.seaLevel, atmo.sunAz, CFG.seaLevel, 0);
-    F.v4('detail', this.detailOffset[0], this.detailOffset[1], 0, 0);
+    F.v4('extra2', CFG.seaLevel, atmo.sunAz, CFG.seaLevel + (this.coaster?.uwBias || 0), 0);   // 过山车可注入 uwBias 让入水/出水雾渐变过渡
+    F.v4('detail', this.detailOffset[0], this.detailOffset[1], coLead ? coLead[0] : 0, coLead ? coLead[2] : 0);
     F.upload();
     this.prevVP = vpJ;
 
@@ -320,6 +331,7 @@ export class SeaEngine {
       p.setBindGroup(1, g1);
       p.setBindGroup(2, g3Main);
       this.scene.drawMain(p);
+      if (this.coaster) this.coaster.drawSplash(p);
       p.setPipeline(this.skyPipeline);
       p.draw(3);
       p.end();

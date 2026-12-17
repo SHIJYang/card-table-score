@@ -105,10 +105,12 @@ fn aces(x: vec3f) -> vec3f {
   let dir = normalize(wp.xyz / wp.w - F.camPos.xyz);
   let fwd = -vec3f(F.view[0][2], F.view[1][2], F.view[2][2]);
   let lin = viewDepth(textureLoad(depthTex, vec2i(in.uv * F.screen.xy), 0));
+  // 水面上下 24 cm 做渐变（配合引擎注入的 uwBias 实现入水/出水柔和过渡），不再是硬开关
+  let uwK = 1.0 - smoothstep(F.extra2.z - 0.12, F.extra2.z + 0.12, F.camPos.y);
   var fogLen = 0.0;
-  if (F.camPos.y < F.extra2.z) {
-    fogLen = lin / max(dot(dir, fwd), 0.2);
-    if (dir.y > 1e-3) { fogLen = min(fogLen, (F.extra2.z - F.camPos.y) / dir.y); }
+  if (uwK > 0.0) {
+    fogLen = uwK * lin / max(dot(dir, fwd), 0.2);
+    if (dir.y > 1e-3) { fogLen = min(fogLen, uwK * (F.extra2.z - F.camPos.y) / dir.y); }
   }
   if (fogLen > 0.0) {
     let sigT = WATER_SIGT;

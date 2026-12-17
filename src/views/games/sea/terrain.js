@@ -12,7 +12,24 @@ export function barK(along) {
   return bar * (1 - rip * 0.58);
 }
 
-/* 返回地面高度（m）。海在 -z 一侧，岸在 +z 一侧；off > 0 为离岸距离 */
+/* 高斯圆丘：r0 内为平顶（高台），r0→r1 平滑过渡到 0 */
+function hillH(x, z, cx, cz, r0, r1, A) {
+  return A * (1 - smoothstep(r0, r1, Math.hypot(x - cx, z - cz)));
+}
+
+/* 返回地面高度（m）。海在 -z 一侧，岸在 +z 一侧；off > 0 为离岸距离
+ * 地形要素：月牙形沙滩、沙坝、近岸水下沟槽（过山车水下段）；岸上再叠四座圆丘
+ * （西侧高台 = 过山车起点，东侧山丘 = 返程爬升）、两侧小丘与中间的低洼谷底。 */
+/* 涂鸦入水沟槽：沿手绘走廊 corridorZ（与 coaster3d/bayMap.js 同式）在近岸浅海里挖一条深槽，
+ * 给“俯冲入海 → 水下前进 → 冲出水面”留出净空。只在离岸水域生效，岸线与沙滩不变。 */
+function bayTrench(x, z, off) {
+  const fx = smoothstep(-118, -104, x) * (1 - smoothstep(-26, -8, x));
+  if (fx <= 0) return 0;
+  const cz = -2 + 13 * Math.sin((x + 20) * 0.02) + 5 * Math.sin(x * 0.045 + 1.0);
+  const dz = (z - cz) / 10.5;
+  return 5.4 * fx * Math.exp(-(dz * dz)) * smoothstep(2.5, 9, off);
+}
+
 export function terrainHeight(x, z) {
   const off = shoreZ(x) - z;
   let h;
@@ -22,6 +39,9 @@ export function terrainHeight(x, z) {
     const t = (off - 52) / 13;
     h += 1.7 * Math.exp(-t * t) * barK(x);
     h += (noise2(x * 0.035 + 11.3, z * 0.035 + 4.7) - 0.5) * 0.3 * smoothstep(6, 30, off);
+    // 近岸水下沟槽：入海段与水下观景段的净空
+    h -= 4.9 * Math.exp(-(((x - 36) / 30) ** 2) - (((z + 30) / 12.5) ** 2));
+    h -= bayTrench(x, z, off);
   } else {
     const inland = -off;
     h = Math.min(inland * 0.066, 3.4);
@@ -29,6 +49,12 @@ export function terrainHeight(x, z) {
     h += d * (0.35 + 0.25 * Math.sin(x * 0.045 + 1.3) + 0.15 * Math.sin(x * 0.11 + z * 0.07));
     const dike = (inland - 74) / 16;
     h += 2.4 * Math.exp(-dike * dike);
+    h += hillH(x, z, -150, 70, 26, 96, 23);   // 西侧高台（站台所在）
+    h += hillH(x, z, 150, 66, 22, 82, 16);    // 东侧山丘（返程爬升）
+    h += hillH(x, z, -34, 122, 15, 55, 10);   // 后方小丘
+    h += hillH(x, z, 74, 126, 14, 48, 8);     // 后方小丘
+    h += hillH(x, z, 30, 58, 5, 26, 3.2);     // 谷地东侧沙丘
+    h -= 2.3 * Math.exp(-(((x + 20) / 30) ** 2) - (((z - 50) / 22) ** 2)) * smoothstep(4, 16, inland); // 谷底
   }
   return h;
 }
@@ -62,6 +88,10 @@ fn barK(along: f32) -> f32 {
   let bar = 0.9 + (sin(along * 0.031 + 7.3) * 0.6 + sin(along * 0.083 + 1.1) * 0.4) * 0.14;
   return bar * (1.0 - rip * 0.58);
 }
+fn hillH(x: f32, z: f32, cx: f32, cz: f32, r0: f32, r1: f32, A: f32) -> f32 {
+  let d = length(vec2f(x - cx, z - cz));
+  return A * (1.0 - smoothstep(r0, r1, d));
+}
 fn terrainHeight(p: vec2f) -> f32 {
   let off = shoreZ(p.x) - p.y;
   var h: f32;
@@ -71,6 +101,13 @@ fn terrainHeight(p: vec2f) -> f32 {
     let t = (off - 52.0) / 13.0;
     h += 1.7 * exp(-t * t) * barK(p.x);
     h += (noise2(p * 0.035 + vec2f(11.3, 4.7)) - 0.5) * 0.3 * smoothstep(6.0, 30.0, off);
+    let tx = (p.x - 36.0) / 30.0;
+    let tz = (p.y + 30.0) / 12.5;
+    h -= 4.9 * exp(-(tx * tx + tz * tz));
+    let tfx = smoothstep(-118.0, -104.0, p.x) * (1.0 - smoothstep(-26.0, -8.0, p.x));
+    let tcz = -2.0 + 13.0 * sin((p.x + 20.0) * 0.02) + 5.0 * sin(p.x * 0.045 + 1.0);
+    let tdz = (p.y - tcz) / 10.5;
+    h -= 5.4 * tfx * exp(-(tdz * tdz)) * smoothstep(2.5, 9.0, off);
   } else {
     let inland = -off;
     h = min(inland * 0.066, 3.4);
@@ -78,6 +115,14 @@ fn terrainHeight(p: vec2f) -> f32 {
     h += d * (0.35 + 0.25 * sin(p.x * 0.045 + 1.3) + 0.15 * sin(p.x * 0.11 + p.y * 0.07));
     let dike = (inland - 74.0) / 16.0;
     h += 2.4 * exp(-dike * dike);
+    h += hillH(p.x, p.y, -150.0, 70.0, 26.0, 96.0, 23.0);
+    h += hillH(p.x, p.y, 150.0, 66.0, 22.0, 82.0, 16.0);
+    h += hillH(p.x, p.y, -34.0, 122.0, 15.0, 55.0, 10.0);
+    h += hillH(p.x, p.y, 74.0, 126.0, 14.0, 48.0, 8.0);
+    h += hillH(p.x, p.y, 30.0, 58.0, 5.0, 26.0, 3.2);
+    let vx = (p.x + 20.0) / 30.0;
+    let vz = (p.y - 50.0) / 22.0;
+    h -= 2.3 * exp(-(vx * vx + vz * vz)) * smoothstep(4.0, 16.0, inland);
   }
   return h;
 }

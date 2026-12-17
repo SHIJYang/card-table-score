@@ -10,6 +10,7 @@
 import { DS, trainPos, zAt } from './geometry'
 import { CAR_GAP, LEAD_OFF } from './ride'
 import { PAPER, INK, ACCENT } from './palette'
+import { seaRanges } from '../coaster3d/bayMap'
 
 const CAR_COLORS = ['#ffc93c', '#3d9df2', '#2fbf8a']
 
@@ -153,6 +154,60 @@ export class Scene2D {
       b.lineTo(x - h * 0.26, y - h * 0.16)
       b.closePath()
       b.fill()
+    }
+
+    /* 海湾水域：和 3D 场景共用同一张地图（coaster3d/bayMap.js）。
+       蓝色区 = 3D 里的海：把线画到地平线以下就会冲进海里；白色区 = 沙滩/陆地，画低处会贴着地面走 */
+    const v = eng.view
+    const sea = seaRanges(Math.max(80, (W - v.ox) / v.s + 10))
+    for (const [sa, sb] of sea) {
+      const sx0 = sa * v.s + v.ox
+      const sx1 = sb * v.s + v.ox
+      if (sx1 < -4 || sx0 > W + 4) continue
+      const x0 = Math.max(-2, sx0), x1 = Math.min(W + 2, sx1)
+      const wg = b.createLinearGradient(0, gy, 0, H)
+      wg.addColorStop(0, 'rgba(126,190,212,.46)')
+      wg.addColorStop(0.3, 'rgba(98,164,192,.36)')
+      wg.addColorStop(1, 'rgba(72,134,166,.32)')
+      b.fillStyle = wg
+      b.fillRect(x0, gy, x1 - x0, Math.max(0, H - gy))
+      // 水面涟漪（手绘短弧）
+      b.strokeStyle = 'rgba(255,255,255,.6)'
+      b.lineWidth = 1.4
+      b.lineCap = 'round'
+      for (let i = 0; i < 26; i++) {
+        const wx0 = x0 + rnd() * Math.max(1, x1 - x0)
+        const wy0 = gy + 16 + rnd() * Math.max(1, H - gy - 26)
+        const lw = 7 + rnd() * 15
+        b.beginPath()
+        b.moveTo(wx0 - lw / 2, wy0)
+        b.quadraticCurveTo(wx0, wy0 - 3.2, wx0 + lw / 2, wy0)
+        b.stroke()
+      }
+      // 浪线（水面与地平线重合处）
+      b.strokeStyle = 'rgba(255,255,255,.85)'
+      b.lineWidth = 2
+      b.beginPath()
+      for (let x = x0; x <= x1; x += 10) {
+        const y = gy + Math.sin((x + 4) / 9) * 2.2
+        if (x === x0) b.moveTo(x, y)
+        else b.lineTo(x, y)
+      }
+      b.stroke()
+      // 水域边界：淡虚线 + 标签
+      b.setLineDash([4, 6])
+      b.strokeStyle = 'rgba(70,120,146,.32)'
+      b.lineWidth = 1
+      if (sx0 > -2) { b.beginPath(); b.moveTo(sx0, gy); b.lineTo(sx0, H); b.stroke() }
+      if (sx1 < W + 2) { b.beginPath(); b.moveTo(sx1, gy); b.lineTo(sx1, H); b.stroke() }
+      b.setLineDash([])
+      b.fillStyle = 'rgba(58,112,138,.82)'
+      b.textBaseline = 'alphabetic'
+      b.font = '600 12px "PingFang SC", "Microsoft YaHei", sans-serif'
+      b.fillText('海', x0 + 14, gy - 20)
+      b.font = '11px "PingFang SC", "Microsoft YaHei", sans-serif'
+      b.fillStyle = 'rgba(58,112,138,.62)'
+      b.fillText('在蓝色区把线画低 → 冲进海里', x0 + 14, gy - 6)
     }
 
     /* 纸张颗粒：很淡的一层噪点，把平涂变得像印刷品 */

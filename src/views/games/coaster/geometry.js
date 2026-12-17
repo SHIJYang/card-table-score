@@ -6,6 +6,8 @@
  * 世界坐标以「米」为单位，手绘视图 10 像素 = 1 米。
  */
 
+import { seaRanges } from '../coaster3d/bayMap'
+
 export const PX_PER_M = 10 // 手绘视图：10 像素 = 1 米
 export const DS = 0.25 // 轨道弧长采样间隔（米）
 export const GROUND_PX = 76 // 地面线距画布底部的像素
@@ -101,9 +103,15 @@ export function buildControl(pts, groundY) {
   for (let i = 0; i < n - 1; i++) q.push({ x: q[i].x + d[i] * Math.cos(ts[i]), y: q[i].y + d[i] * Math.sin(ts[i]) })
   const ex = blur(p.map((a, i) => a.x - q[i].x), SMOOTH_PULL / st)
   const ey = blur(p.map((a, i) => a.y - q[i].y), SMOOTH_PULL / st)
+  // 平滑回拉后再次限幅：陆地在 1 m 地平线以上，蓝带（海）允许沉到地平线以下 4.6 m
+  const sea = seaRanges(260)
+  const capY = (x) => {
+    for (let i = 0; i < sea.length; i++) if (x >= sea[i][0] && x <= sea[i][1]) return groundY + 4.6
+    return groundY - 1
+  }
   const sm = q.map((a, i) => ({
     x: a.x + ex[i],
-    y: Math.min(groundY - 1, a.y + ey[i]),
+    y: Math.min(capY(a.x), a.y + ey[i]),
   }))
   // 每 1 米留一个控制点
   const out = [{ x: sm[0].x, y: sm[0].y }]

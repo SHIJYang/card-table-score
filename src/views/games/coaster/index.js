@@ -22,7 +22,9 @@ import {
 } from './geometry'
 import { HOLD, newRide, stepRideBy } from './ride'
 import { Scene2D } from './scene2d'
-import { Scene3D } from './scene3d'
+// 3D 场景：手绘画线玩法不变，骑行画面换成月牙湾（WebGPU 海域场景）
+import { BayScene3D as Scene3D } from '../coaster3d/bayScene3d'
+import { seaRanges } from '../coaster3d/bayMap'
 import { AudioKit } from './audio'
 import { track as trackEvent } from './store'
 
@@ -130,6 +132,16 @@ export class CoasterEngine {
     }
   }
 
+  /* 手绘 y 上限：陆地钳在地面线上方 1.2 m；蓝带（海）里允许画到地平线以下 4.6 m —— 画多低潜多深 */
+  clampDrawY(x, y) {
+    const g = this.groundY
+    const sea = seaRanges(260)
+    for (let i = 0; i < sea.length; i++) {
+      if (x >= sea[i][0] && x <= sea[i][1]) return Math.min(y, g + 4.6)
+    }
+    return Math.min(y, g - 1.2)
+  }
+
   /* ---------- 手绘 ---------- */
   handleDown(e) {
     if (this.mode !== 'draw' || this.pid !== null) return
@@ -142,7 +154,7 @@ export class CoasterEngine {
       /* ignore */
     }
     const p = this.toWorld(e)
-    p.y = Math.min(p.y, this.groundY - 1.2)
+    p.y = this.clampDrawY(p.x, p.y)
     this.raw = [p]
     this.emit()
   }
@@ -153,7 +165,7 @@ export class CoasterEngine {
     const list = evs && evs.length ? evs : [e]
     for (const ev of list) {
       const p = this.toWorld(ev)
-      p.y = Math.min(p.y, this.groundY - 1.2)
+      p.y = this.clampDrawY(p.x, p.y)
       const l = this.raw[this.raw.length - 1]
       if (!l || Math.hypot(p.x - l.x, p.y - l.y) >= 0.2) this.raw.push(p)
     }
@@ -299,7 +311,9 @@ export class CoasterEngine {
     maxX += 6
     const top = 76
     const bottom = this.H - GROUND_PX
-    const s = Math.max(2, Math.min(16, Math.min((this.W - 24) / (maxX - minX), (bottom - top) / (this.groundY - minY))))
+    // 蓝带内允许画到地平线以下（水下段）：纵向按地面线以上拟合，缩放上限 11.5 保证 6.5 m 深的水下段仍落在 76 px 蓝带内
+    const minFitY = Math.min(minY, this.groundY - 8)
+    const s = Math.max(2, Math.min(11.5, Math.min((this.W - 24) / (maxX - minX), (bottom - top) / Math.max(20, this.groundY - minFitY))))
     this.view = { s, ox: this.W / 2 - (s * (minX + maxX)) / 2, oy: bottom - s * this.groundY }
     this.fitted = true
   }

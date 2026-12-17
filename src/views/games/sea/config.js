@@ -139,6 +139,9 @@ export const CFG = {
     surf: { name: '冲浪带', target: [0, 0.5, -25], yaw: 0.6, pitch: 0.2, dist: 45 },
     underwater: { name: '水下', target: [0, 7.4, -75], yaw: 0.25, pitch: -1.0, dist: 10 },
     aerial: { name: '高空', target: [0, 0, -90], yaw: 0.0, pitch: 0.62, dist: 260 },
+    bay: { name: '全景', target: [-18, 6, 6], yaw: 0.38, pitch: 0.27, dist: 235 },   // 月牙湾过山车默认全景
+    station: { name: '站台', target: [-147, 31.5, 54], yaw: 2.45, pitch: 0.22, dist: 36 },
+    trench: { name: '水下段', target: [36, -4.5, -28], yaw: 1.15, pitch: 0.06, dist: 22 },
   },
 };
 

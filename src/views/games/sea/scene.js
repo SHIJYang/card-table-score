@@ -16,55 +16,17 @@ struct SceneU { vp: mat4x4f, flags: vec4f };
 @group(2) @binding(6) var<uniform> S: SceneU;
 `;
 
-export const SCENE_WGSL = G0_DECL + G1_DECL + G3_DECL + SCENE_U_WGSL + COMMON_WGSL + TERRAIN_WGSL + SHADOW_WGSL + SKY_WGSL + CAUSTIC_SAMPLE_WGSL + UW_SAMPLE_WGSL + /* wgsl */`
-struct SIn {
-  @location(0) pos: vec3f,
-  @location(1) nrm: vec3f,
-  @location(2) col: vec3f,
-  @location(3) kind: f32,     // 0 地形，1 静态道具，2 船（局部坐标）
-};
-struct SOut {
-  @builtin(position) pos: vec4f,
-  @location(0) wp: vec3f,
-  @location(1) nrm: vec3f,
-  @location(2) col: vec3f,
-  @location(3) kind: f32,
-  @location(4) cur: vec4f,
-  @location(5) prev: vec4f,
-};
-
-fn place(in: SIn) -> mat2x3f {
-  // 返回 (世界坐标, 世界法线)
-  var p = in.pos; var n = in.nrm;
-  if (in.kind > 1.5) {
-    let c = cos(F.boat.z); let s = sin(F.boat.z);
-    let bob = sin(F.camPos.w * 0.9) * 0.1 + sin(F.camPos.w * 1.7) * 0.04;
-    p = vec3f(F.boat.x + p.x * c + p.z * s, p.y + bob, F.boat.y - p.x * s + p.z * c);
-    n = vec3f(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
-  }
-  return mat2x3f(p, n);
-}
-
-@vertex fn vs(in: SIn) -> SOut {
-  var o: SOut;
-  let pn = place(in);
-  o.wp = pn[0]; o.nrm = pn[1];
-  o.col = in.col; o.kind = in.kind;
-  o.pos = S.vp * vec4f(pn[0], 1.0);
-  o.cur = F.viewProj * vec4f(pn[0], 1.0);
-  o.prev = F.prevViewProj * vec4f(pn[0], 1.0);
-  return o;
-}
-
-fn shade(in: SOut) -> vec3f {
+/* 表面着色（共享）：地形沙面细节/湿沙/水下焦散/空气透视。
+ * 既用于本文件的场景管线，也被 coaster3d 的轨道、车辆、树木等扩展模块复用。 */
+export const SHADE_WGSL = /* wgsl */`
+fn shadeSurface(wp: vec3f, nrmIn: vec3f, colIn: vec3f, kind: f32) -> vec3f {
   let seaLevel = F.extra2.x;
-  let wp = in.wp;
   // 屏幕上一个像素盖住多大一片海底：焦散亮线分辨不出来时退回平均值 1
   let fp = max(length(dpdx(wp.xz)), length(dpdy(wp.xz)));
-  var n = normalize(in.nrm);
-  var albedo = in.col;
+  var n = normalize(nrmIn);
+  var albedo = colIn;
   let tone = F.mat2.z;
-  if (in.kind < 0.5) {
+  if (kind < 0.5) {
     n = terrainNormal(wp.xz);
     // 沙面细节：细风成波纹（约 0.55 m，沿岸走向 + 蜿蜒，两个八度避免整齐"瓦楞"）+ 砂粒级颗粒明暗；随像素足迹淡出防闪烁
     let detailK = 1.0 - smoothstep(0.03, 0.16, fp);
@@ -73,7 +35,7 @@ fn shade(in: SOut) -> vec3f {
     let rph = wp.x * 11.0 + wp.z * 3.0 + wob;
     let rph2 = wp.x * 19.0 - wp.z * 7.0 + wob * 1.7;
     let ramp = 0.3 + 0.7 * noise2(wp.xz * 0.33 + vec2f(9.1, 3.3));
-    let slope = 0.085 * detailK * ramp;
+    let slope = 0.085 * detailK * ramp * (1.0 - smoothstep(1.05, 1.9, wp.y));   // 风成沙纹只留在沙滩，草地/岩石不铺波纹
     let rc = cos(rph) * 0.72 + cos(rph2) * 0.28;
     n = normalize(vec3f(n.x - rc * 0.96 * slope, n.y, n.z - rc * 0.26 * slope));
     let grain = noise2(wp.xz * 3.1 + vec2f(4.2, 8.8)) * 0.55 + noise2(wp.xz * 7.3 + vec2f(1.7, 6.1)) * 0.45;
@@ -85,8 +47,17 @@ fn shade(in: SOut) -> vec3f {
     let state = textureSampleLevel(shoreStateTexF, linSamp, suv, 0.0) * smoothstep(0.0, 0.02, simEdge);
     let wet = smoothstep(0.0, 0.55, clamp(state.g + smoothstep(0.35, 0.0, wp.y - seaLevel) * 0.8, 0.0, 1.0));
     var c = mix(vec3f(0.80, 0.64, 0.40) * (0.9 + 0.2 * nz), bed, smoothstep(0.05, -0.25, wp.y - seaLevel));
-    c = mix(c, vec3f(0.24, 0.33, 0.14) * (0.7 + 0.6 * nz), smoothstep(1.4, 2.6, wp.y));
-    c = mix(c, vec3f(0.46, 0.45, 0.43) * (0.85 + 0.3 * nz), smoothstep(3.2, 4.2, wp.y));
+    // 地表分层：沙 → 草甸 → 山坡灌丛/林地 → 陡坡与山顶裸岩；噪声打散边界，避免整齐的等高线
+    let macroN = noise2(wp.xz * 0.045 + vec2f(1.3, 7.7)) * 0.6 + noise2(wp.xz * 0.13 + vec2f(5.2, 2.4)) * 0.4;
+    let hgt = wp.y + (macroN - 0.5) * 1.6;
+    let grass = smoothstep(1.15, 2.5, hgt);
+    c = mix(c, vec3f(0.30, 0.42, 0.17) * (0.72 + 0.56 * nz), grass);
+    let high = smoothstep(5.0, 19.0, hgt + (macroN - 0.5) * 8.0);
+    let heath = mix(vec3f(0.17, 0.27, 0.12), vec3f(0.34, 0.36, 0.20), macroN) * (0.72 + 0.56 * nz);
+    c = mix(c, heath, high * 0.85);
+    let rockK = clamp(smoothstep(0.16, 0.42, 1.0 - n.y) + smoothstep(21.0, 31.0, hgt) * 0.55, 0.0, 1.0) * grass;
+    let rockC = mix(vec3f(0.40, 0.37, 0.32), vec3f(0.55, 0.51, 0.45), macroN) * (0.8 + 0.4 * nz);
+    c = mix(c, rockC, rockK);
     // 湿沙：更深、更饱和（偏暖的暗色），而不是简单乘灰色
     c *= mix(vec3f(1.0), vec3f(0.56, 0.47, 0.38), wet);
     albedo = c;
@@ -108,6 +79,67 @@ fn shade(in: SOut) -> vec3f {
   let viewDist = length(F.camPos.xyz - wp);
   let fogK = 1.0 - exp(-viewDist * 0.00012);
   return mix(color, skyViewAt(normalize(vec3f(wp.x - F.camPos.x, 0.02 * viewDist, wp.z - F.camPos.z))), fogK);
+}
+`;
+
+export const SCENE_WGSL = G0_DECL + G1_DECL + G3_DECL + SCENE_U_WGSL + COMMON_WGSL + TERRAIN_WGSL + SHADOW_WGSL + SKY_WGSL + CAUSTIC_SAMPLE_WGSL + UW_SAMPLE_WGSL + SHADE_WGSL + /* wgsl */`
+struct SIn {
+  @location(0) pos: vec3f,
+  @location(1) nrm: vec3f,
+  @location(2) col: vec3f,
+  @location(3) kind: f32,     // 0 地形，1 静态道具，2 船（局部坐标），3+ 树（3+摆动权重）
+};
+struct SOut {
+  @builtin(position) pos: vec4f,
+  @location(0) wp: vec3f,
+  @location(1) nrm: vec3f,
+  @location(2) col: vec3f,
+  @location(3) kind: f32,
+  @location(4) cur: vec4f,
+  @location(5) prev: vec4f,
+};
+
+fn place(in: SIn) -> mat2x3f {
+  // 返回 (世界坐标, 世界法线)
+  var p = in.pos; var n = in.nrm;
+  if (in.kind > 1.5 && in.kind < 2.5) {
+    // 船：kind = 2，按航行走廊平移 + 轻微起伏
+    let c = cos(F.boat.z); let s = sin(F.boat.z);
+    let bob = sin(F.camPos.w * 0.9) * 0.1 + sin(F.camPos.w * 1.7) * 0.04;
+    p = vec3f(F.boat.x + p.x * c + p.z * s, p.y + bob, F.boat.y - p.x * s + p.z * c);
+    n = vec3f(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
+  } else if (in.kind > 2.5) {
+    // 树：kind = 3 + 摆动权重（0 根部 → 1 树梢）。基础风摇 + 过山车气浪（F.detail.zw = 车头 xz，F.horizon.z = 气浪强度）
+    let w = clamp(in.kind - 3.0, 0.0, 1.0);
+    let ph = hash21(floor(p.xz * 0.13)) * TAU;
+    let t = F.camPos.w;
+    let wd = F.wind.xy;
+    let gn = (0.55 + 0.45 * sin(t * 0.61 + ph * 1.7)) * (0.6 + 0.1 * F.skyIrr.w);
+    let sway = sin(t * 2.15 + ph) * 0.72 + sin(t * 3.9 + ph * 2.3) * 0.28;
+    var disp = vec2f(wd.x * sway, wd.y * sway) * (0.34 * gn * w * w);
+    let dl = p.xz - F.detail.zw;
+    let d2 = dot(dl, dl);
+    let blast = exp(-d2 / 30.0) * F.horizon.z;
+    disp += normalize(dl + vec2f(1e-3, 1e-4)) * (blast * 1.15 * w * (0.35 + 0.65 * w));
+    p.x += disp.x; p.z += disp.y;
+    p.y -= (disp.x * disp.x + disp.y * disp.y) * 0.9 * w;
+  }
+  return mat2x3f(p, n);
+}
+
+@vertex fn vs(in: SIn) -> SOut {
+  var o: SOut;
+  let pn = place(in);
+  o.wp = pn[0]; o.nrm = pn[1];
+  o.col = in.col; o.kind = in.kind;
+  o.pos = S.vp * vec4f(pn[0], 1.0);
+  o.cur = F.viewProj * vec4f(pn[0], 1.0);
+  o.prev = F.prevViewProj * vec4f(pn[0], 1.0);
+  return o;
+}
+
+fn shade(in: SOut) -> vec3f {
+  return shadeSurface(in.wp, in.nrm, in.col, in.kind);
 }
 
 struct OOut {
@@ -142,7 +174,7 @@ struct SceneU { vp: mat4x4f, flags: vec4f };
 struct SIn { @location(0) pos: vec3f, @location(1) nrm: vec3f, @location(2) col: vec3f, @location(3) kind: f32 };
 @vertex fn vs(in: SIn) -> @builtin(position) vec4f {
   var p = in.pos;
-  if (in.kind > 1.5) {
+  if (in.kind > 1.5 && in.kind < 2.5) {
     let c = cos(F.boat.z); let s = sin(F.boat.z);
     p = vec3f(F.boat.x + p.x * c + p.z * s, p.y, F.boat.y - p.x * s + p.z * c);
   }
@@ -284,6 +316,8 @@ export class Scene {
     this.uMain = this._ubo();
     this.uRefr = this._ubo();
     this.uShadow = this._ubo();
+    // 扩展静态/动态网格（过山车轨道、树木、车厢、礁石等）：由外部模块注册，随场景一起走主/折射/阴影通道
+    this.extras = [];
     // 拷贝通道
     const cmod = device.createShaderModule({ label: 'copy', code: FS_VS + COPY_WGSL });
     this.pCopy = device.createRenderPipeline({
@@ -316,6 +350,27 @@ export class Scene {
     }
     pass.setVertexBuffer(0, this.props.buf);
     pass.draw(this.props.count);
+    for (const ex of this.extras) {
+      if (!ex.count) continue;
+      pass.setVertexBuffer(0, ex.buf);
+      pass.draw(ex.count);
+    }
+  }
+
+  /* 注册一块扩展网格（顶点格式同 SIn，10 float）。返回句柄，可 writeBuffer 更新顶点。 */
+  addExtra(device, label, data) {
+    const buf = device.createBuffer({ label, size: Math.max(40, data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(buf, 0, data);
+    const ex = { buf, count: data.length / 10, capacity: Math.max(10, data.length) };
+    this.extras.push(ex);
+    return ex;
+  }
+
+  /* 用新顶点数据覆盖扩展网格（主题换色 / 动态车厢）；容量不足时只警告不扩容 */
+  writeExtra(ex, data) {
+    if (data.length > ex.capacity) { console.warn('[scene] extra 容量不足', ex.buf.label, data.length, ex.capacity); return; }
+    this.device.queue.writeBuffer(ex.buf, 0, data, 0, data.length);
+    ex.count = data.length / 10;
   }
 
   drawShadow(pass) { this._draw(pass, this.pShadow); }
