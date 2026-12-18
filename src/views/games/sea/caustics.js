@@ -5,7 +5,8 @@ import { G0_DECL, COMMON_WGSL } from './wgsl.js';
 import { OCEAN_SAMPLE_WGSL } from './ocean.js';
 
 const f = (v) => Number(v).toFixed(6);
-const EXT = CFG.causticLayers.map((l) => CFG.sizes[l.cascade]);
+/* 焦散贴图覆盖范围 = FFT 补丁边长 ×（1 + 2×margin）：溅射落点 q/ext，采样必须用同一个 ext */
+const EXT = CFG.causticLayers.map((l) => CFG.sizes[l.cascade] * (1 + 2 * CFG.causticMargin));
 const D = CFG.causticLayers.flatMap((l) => l.depths);
 
 export const CAUSTIC_SAMPLE_WGSL = /* wgsl */`
@@ -66,8 +67,8 @@ const DOWN_WGSL = /* wgsl */`
 @fragment fn fs(in: FSOut) -> @location(0) vec4f { return textureSampleLevel(src, samp, in.uv, 0.0); }
 `;
 
-/* 逐级降采样生成 mip 链（WebGPU 没有 generateMipmap） */
-export function downsampleChain(device, encoder, tex, levels, sampler) {
+/* 逐级降采样生成 mip 链（WebGPU 没有 generateMipmap）；layers > 1 时逐层生成 2D 数组贴图的 mip */
+export function downsampleChain(device, encoder, tex, levels, sampler, layers = 1) {
   if (!downsampleChain.cache) downsampleChain.cache = new Map();
   const fmt = tex.format;
   let p = downsampleChain.cache.get(fmt);
@@ -75,15 +76,20 @@ export function downsampleChain(device, encoder, tex, levels, sampler) {
     p = fsPipeline(device, { code: DOWN_WGSL, format: fmt });
     downsampleChain.cache.set(fmt, p);
   }
+  const vopt = (l, layer) => layers > 1
+    ? { dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: l, mipLevelCount: 1 }
+    : { baseMipLevel: l, mipLevelCount: 1 };
   for (let l = 1; l < levels; l++) {
-    const src = tex.createView({ baseMipLevel: l - 1, mipLevelCount: 1 });
-    const dst = tex.createView({ baseMipLevel: l, mipLevelCount: 1 });
-    const bg = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: src }, { binding: 1, resource: sampler }] });
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: dst, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-    pass.setPipeline(p);
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
+    for (let layer = 0; layer < layers; layer++) {
+      const src = tex.createView(vopt(l - 1, layer));
+      const dst = tex.createView(vopt(l, layer));
+      const bg = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: src }, { binding: 1, resource: sampler }] });
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: dst, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+      pass.setPipeline(p);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+    }
   }
 }
 

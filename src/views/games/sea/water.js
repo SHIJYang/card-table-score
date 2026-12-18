@@ -155,7 +155,7 @@ fn ssrTrace(wp: vec3f, R: vec3f, clip0: vec4f, rayZ: f32) -> vec4f {
   let viewDist = length(toCam);
   let V = toCam / viewDist;
   let L = normalize(F.sunDir.xyz);
-  let sunLight = F.sunColor.rgb * cloudsShadow(wp) * sunShadow(wp);
+  let sunLight = F.sunColor.rgb * cloudsShadow(wp) * sunShadow(wp) * breakersSprayShadow(wp, 0.0);
   // 水深逐像素用解析地形算：顶点插值的水深在 CDLOD 网格间距（2–4 m）上会出阶梯色带
   let ground0 = terrainHeight(wp.xz);
   let depth = seaLevel - ground0;

@@ -3,7 +3,7 @@ import { CFG, TUNE } from './config.js';
 import { mat4, initGPU, sampler, clamp } from './gpu.js';
 import { FrameUBO, bgl, bg } from './wgsl.js';
 import { terrainHeight } from './terrain.js';
-import { makeSeaDetail, makeLace, makeFoamPattern, makeDirectionMap, makeSamplers } from './textures.js';
+import { makeSeaDetail, makeLace, makeFoamPattern, makeDirectionMap, makeSamplers, loadSurfaceTextures } from './textures.js';
 import { OceanFFT } from './ocean.js';
 import { Atmosphere } from './atmosphere.js';
 import { WaterMesh, createWaterPipeline } from './water.js';
@@ -18,6 +18,7 @@ import { BayCoaster } from '../coaster3d/world.js';
 const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
 const FR = GPUShaderStage.FRAGMENT;
 const SHADOW_SIZE = 2048;
+const SHADOW_SPLITS = [40, 95, 210, 460];   // 4 级级联：按到相机距离切换
 
 function halton(i, b) {
   let f = 1, r = 0;
@@ -49,17 +50,21 @@ export class SeaEngine {
     if (gpu.error) return { error: gpu.error };
     const e = new SeaEngine(canvas, opts);
     try {
-      e._init(gpu);
+      // 外部 PBR 贴图（公共资产目录；离线/失败自动回退中性贴图）
+      const surface = await loadSurfaceTextures(gpu.device);
+      e._init(gpu, surface);
     } catch (err) {
       return { error: `初始化失败：${err.message || err}`, stack: err.stack || '' };
     }
     return e;
   }
 
-  _init({ device, context, format }) {
+  _init({ device, context, format }, surface) {
     this.device = device;
     this.context = context;
     this.canvasFormat = format;
+    this.surface = surface;
+    this.surfaceLoaded = !!surface?.loaded;
     device.addEventListener('uncapturederror', (ev) => {
       const msg = ev.error?.message || String(ev.error);
       if (this.errors.length < 20) this.errors.push(msg);
@@ -78,11 +83,15 @@ export class SeaEngine {
       ], VF),
       g1: bgl(device, 1, [
         ['tex', { dim: '2d-array' }], ['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['tex'],
-        ['tex', { dim: 'cube' }], ['tex', { sample: 'depth' }], ['smp', { type: 'comparison' }],
+        ['tex', { dim: 'cube' }], ['tex', { sample: 'depth', dim: '2d-array' }], ['smp', { type: 'comparison' }],
         ['buf', { type: 'read-only-storage' }], ['smp'], ['smp'],
+        ['buf', { type: 'read-only-storage' }],
       ], VF),
       g2: bgl(device, 2, [['tex'], ['tex'], ['tex'], ['tex']], FR),
-      g3: bgl(device, 3, [['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['buf']], VF),
+      g3: bgl(device, 3, [
+        ['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['tex'], ['buf'],
+        ['tex', { dim: '2d-array' }], ['tex', { dim: '2d-array' }], ['tex', { dim: '2d-array' }],
+      ], VF),
       copy: bgl(device, 1, [['tex'], ['tex', { sample: 'depth' }]], FR),
     });
     this.formats = { color: 'rgba16float', velocity: 'rg16float', mask: 'rgba8unorm', depth: 'depth32float' };
@@ -111,12 +120,13 @@ export class SeaEngine {
     this.coaster = this.opts.coaster ? new BayCoaster(device, L, this.formats, this.scene, this.opts.levelKey, this.opts.themeKey) : null;
 
     this.shadowTex = device.createTexture({
-      label: 'shadow', size: [SHADOW_SIZE, SHADOW_SIZE], format: 'depth32float',
+      label: 'shadow', size: [SHADOW_SIZE, SHADOW_SIZE, SHADOW_SPLITS.length], format: 'depth32float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
-    this.shadowView = this.shadowTex.createView();
+    this.shadowView = this.shadowTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: SHADOW_SPLITS.length });
+    this.shadowLayerViews = SHADOW_SPLITS.map((_, c) => this.shadowTex.createView({ dimension: '2d', baseArrayLayer: c, arrayLayerCount: 1 }));
 
-    this.shoreSim.setInputs(fb, s.lin, this.dirMap);
+    this.shoreSim.setInputs(fb, s.lin, this.dirMap, this.surf.deposits);
     this.surf.setInputs(fb, s.lin, this.dirMap);
     this.wake.setInputs(s.lin);
     this.caustics.setInputs(fb, s.lin, this.ocean.derivView);
@@ -125,24 +135,66 @@ export class SeaEngine {
 
     this._bind();
     this._resize(true);
-    this._bind();
   }
 
   _bind() {
-    this._onPointerDown = (e) => { this._drag = [e.clientX, e.clientY]; this.canvas.setPointerCapture?.(e.pointerId); };
+    if (this._bound) return;
+    this._bound = true;
+    this._ptrs = new Map();
+    this._pinch = 0;
+    try { this.canvas.style.touchAction = 'none'; } catch (e) { /* ignore */ }
+    const pinchDist = () => {
+      const p = [...this._ptrs.values()];
+      return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    };
+    this._onPointerDown = (e) => {
+      this._ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { this.canvas.setPointerCapture?.(e.pointerId); } catch (err) { /* ignore */ }
+      if (this._ptrs.size === 1) {
+        this._drag = [e.clientX, e.clientY];
+      } else if (this._ptrs.size === 2) {
+        this._drag = null;
+        this._pinch = pinchDist();
+      }
+    };
     this._onPointerMove = (e) => {
+      const p = this._ptrs.get(e.pointerId);
+      if (!p) return;
+      p.x = e.clientX; p.y = e.clientY;
+      if (this._ptrs.size >= 2) {
+        // 双指捏合缩放
+        const d = pinchDist();
+        if (this._pinch > 0 && d > 0) this.cam.dist = clamp(this.cam.dist * (this._pinch / d), 3, 1200);
+        this._pinch = d;
+        return;
+      }
       if (!this._drag) return;
       const dx = e.clientX - this._drag[0], dy = e.clientY - this._drag[1];
       this._drag = [e.clientX, e.clientY];
       this.cam.yaw -= dx * 0.005;
       this.cam.pitch = clamp(this.cam.pitch + dy * 0.004, -1.2, 1.45);
     };
-    this._onPointerUp = () => { this._drag = null; };
+    this._onPointerUp = (e) => {
+      if (!this._ptrs.has(e.pointerId)) return;
+      this._ptrs.delete(e.pointerId);
+      try { this.canvas.releasePointerCapture?.(e.pointerId); } catch (err) { /* ignore */ }
+      if (this._ptrs.size === 1) {
+        const p = [...this._ptrs.values()][0];
+        this._drag = [p.x, p.y];
+        this._pinch = 0;
+      } else {
+        this._drag = null;
+        this._pinch = 0;
+      }
+    };
     this._onWheel = (e) => { e.preventDefault(); this.cam.dist = clamp(this.cam.dist * Math.exp(e.deltaY * 0.001), 3, 1200); };
+    this._onContextMenu = (e) => e.preventDefault();
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
     this.canvas.addEventListener('pointermove', this._onPointerMove);
     this.canvas.addEventListener('pointerup', this._onPointerUp);
+    this.canvas.addEventListener('pointercancel', this._onPointerUp);
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
+    this.canvas.addEventListener('contextmenu', this._onContextMenu);
   }
 
   setView(name) {
@@ -156,12 +208,16 @@ export class SeaEngine {
     this.canvas.removeEventListener('pointerdown', this._onPointerDown);
     this.canvas.removeEventListener('pointermove', this._onPointerMove);
     this.canvas.removeEventListener('pointerup', this._onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this._onPointerUp);
     this.canvas.removeEventListener('wheel', this._onWheel);
+    this.canvas.removeEventListener('contextmenu', this._onContextMenu);
+    this._bound = false;
     this.device?.destroy();
   }
 
   _resize(force = false) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // 不做 DPR 上限裁切：高分屏/移动端按设备像素比全分辨率渲染（用户明确不降级）
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
     const cw = Math.max(2, Math.floor(this.canvas.clientWidth * dpr));
     const ch = Math.max(2, Math.floor(this.canvas.clientHeight * dpr));
     if (!force && cw === this.cw && ch === this.ch) return;
@@ -239,18 +295,28 @@ export class SeaEngine {
     }
     const heading = this.boatDir > 0 ? 0 : Math.PI;
     const boat = [this.boatX, -150, heading, TUNE.boatSpeed];
-    const fwd = [Math.cos(heading), -Math.sin(heading)];
-    const wakeCenter = [boat[0] - fwd[0] * 70, boat[1] - fwd[1] * 70];
+    const bfwd = [Math.cos(heading), -Math.sin(heading)];
+    const wakeCenter = [boat[0] - bfwd[0] * 70, boat[1] - bfwd[1] * 70];
     const wa = (TUNE.windDeg * Math.PI) / 180;
     const wind = [Math.cos(wa), Math.sin(wa)];
     this.detailOffset[0] += wind[0] * 0.7 * TUNE.windSpeed * sdt;
     this.detailOffset[1] += wind[1] * 0.7 * TUNE.windSpeed * sdt;
 
-    // 阴影矩阵：单张 2048² 覆盖区域附近
-    const lc = [CFG.regionCenter[0], 0, CFG.regionCenter[1] + 60];
-    const lightView = mat4.lookAt(mat4.create(), [lc[0] + sunDir[0] * 600, lc[1] + sunDir[1] * 600, lc[2] + sunDir[2] * 600], lc, [0, 1, 0]);
-    const lightProj = mat4.ortho(mat4.create(), -300, 300, -300, 300, 1, 1300);
-    const lightVP = mat4.mul(mat4.create(), lightProj, lightView);
+    // 4 级级联阴影：每级以相机前方为中心，正交半径逐级增大
+    const fwdX = cam.target[0] - cam.eye[0], fwdZ = cam.target[2] - cam.eye[2];
+    const fwdL = Math.hypot(fwdX, fwdZ) || 1;
+    const fwd = [fwdX / fwdL, 0, fwdZ / fwdL];
+    const CASCADE_R = [30, 70, 160, 380];
+    const lightUp = Math.abs(sunDir[1]) > 0.98 ? [0, 0, 1] : [0, 1, 0];
+    const shadowMats = CASCADE_R.map((r, c) => {
+      const lead = SHADOW_SPLITS[c] * 0.5;
+      const ctr = [cam.eye[0] + fwd[0] * lead, Math.max(-2, cam.eye[1] - 4), cam.eye[2] + fwd[2] * lead];
+      const D = 600;
+      const lv = mat4.lookAt(mat4.create(), [ctr[0] + sunDir[0] * D, ctr[1] + sunDir[1] * D, ctr[2] + sunDir[2] * D], ctr, lightUp);
+      const lp = mat4.ortho(mat4.create(), -r, r, -r, r, 1, D * 2);
+      return mat4.mul(mat4.create(), lp, lv);
+    });
+    const lightVP = shadowMats[0];
     // 折射相机：缩 0.5，四周留保护边（左 0.15、右 0.15、下 0.6、上 0）
     // 折射相机缩放矩阵（列主序：idx = 列*4 + 行）。y 的平移量要乘 ndc.w，所以放在 (行1, 列3) 即 idx 13
     const S = mat4.create();
@@ -285,6 +351,9 @@ export class SeaEngine {
     F.v4('extra', CFG.gustAmount, CFG.slickAmount, CFG.streakAmount, CFG.causticStrength);
     F.v4('extra2', CFG.seaLevel, atmo.sunAz, CFG.seaLevel + (this.coaster?.uwBias || 0), 0);   // 过山车可注入 uwBias 让入水/出水雾渐变过渡
     F.v4('detail', this.detailOffset[0], this.detailOffset[1], coLead ? coLead[0] : 0, coLead ? coLead[2] : 0);
+    for (let c = 0; c < 4; c++) F.m4n('shadow', c, shadowMats[c]);
+    // w = 外部 PBR 表面贴图是否可用（0 时退回纯程序化配色，不用中性白图乘暗）
+    F.v4('shadowCascades', SHADOW_SPLITS[0], SHADOW_SPLITS[1], SHADOW_SPLITS[2], this.surfaceLoaded ? 1 : 0);
     F.upload();
     this.prevVP = vpJ;
 
@@ -299,19 +368,21 @@ export class SeaEngine {
 
     const nodes = this.water.select(cam.eye, vp);
     this.stats.nodes = nodes;
-    this.scene.setMatrices(vpJ, refrVP, lightVP);
+    this.scene.setMatrices(vpJ, refrVP, shadowMats);
 
     const s = this.samplers, L = this.layouts, fb = F.buffer;
     const g0 = bg(d, L.g0, [fb, s.lin, s.clamp, s.aniso, this.ocean.dispView, this.dirMap, shoreView, this.wake.view, { buffer: this.water.nodeBuf }, { buffer: this.surf.particles }]);
-    const g1 = bg(d, L.g1, [this.ocean.derivView, this.detailView, this.foamView, this.laceView, this.dirMap, shoreView, this.skyViewV, this.cloudV, this.atmo.envView, this.shadowView, s.shadow, { buffer: this.atmo.sh }, this.atmo.lutSamp, this.atmo.cubeSamp]);
+    const g1 = bg(d, L.g1, [this.ocean.derivView, this.detailView, this.foamView, this.laceView, this.dirMap, shoreView, this.skyViewV, this.cloudV, this.atmo.envView, this.shadowView, s.shadow, { buffer: this.atmo.sh }, this.atmo.lutSamp, this.atmo.cubeSamp, { buffer: this.surf.stations }]);
     const g2 = bg(d, L.g2, [this.opaqueCopy.view, this.opaqueDepth.view, this.refrColor.view, this.refrDepth.view]);
-    const g3Main = bg(d, L.g3, [...this.causticViews, this.uw.viewA, this.uw.viewB, this.uw.viewA2, this.uw.viewB2, { buffer: this.scene.uMain }]);
-    const g3Refr = bg(d, L.g3, [...this.causticViews, this.uw.viewA, this.uw.viewB, this.uw.viewA2, this.uw.viewB2, { buffer: this.scene.uRefr }]);
-    const g3Shadow = bg(d, L.g3, [...this.causticViews, this.uw.viewA, this.uw.viewB, this.uw.viewA2, this.uw.viewB2, { buffer: this.scene.uShadow }]);
+    const g3Base = [...this.causticViews, this.uw.viewA, this.uw.viewB, this.uw.viewA2, this.uw.viewB2];
+    const survViews = [this.surface.diffView, this.surface.normView, this.surface.armView];
+    const g3Main = bg(d, L.g3, [...g3Base, { buffer: this.scene.uMain }, ...survViews]);
+    const g3Refr = bg(d, L.g3, [...g3Base, { buffer: this.scene.uRefr }, ...survViews]);
 
-    // 阴影
-    {
-      const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadowView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+    // 4 级级联阴影：逐层渲染（每级独立 SceneU 缓冲，避免同 buffer 写覆盖）
+    for (let c = 0; c < 4; c++) {
+      const g3Shadow = bg(d, L.g3, [...g3Base, { buffer: this.scene.uShadows[c] }, ...survViews]);
+      const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadowLayerViews[c], depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       p.setBindGroup(0, g0);
       p.setBindGroup(1, g3Shadow);
       this.scene.drawShadow(p);

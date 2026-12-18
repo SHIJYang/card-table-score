@@ -59,9 +59,9 @@ export const CFG = {
   amplitude: 0.34,
   variation: 0.55,
   gamma: 0.78,
-  breakSpan: 0.5,
+  breakSpan: 0.13,
   curl: 1.0,
-  runup: 0.35,
+  runup: 1.0,
   turbidity: 0.16,
   swashUp: 0.4,
   swashDown: 0.55,
@@ -84,7 +84,7 @@ export const CFG = {
     { res: 512, grid: 256, depths: [1.2, 4.0], cascade: 3, slopeLevel: 1 },
     { res: 256, grid: 128, depths: [3.0, 9.0], cascade: 2, slopeLevel: 0.5 },
   ],
-  causticMargin: 0,
+  causticMargin: 0.35,
   causticStrength: 0.75,
 
   /* 水下光照烘焙 */

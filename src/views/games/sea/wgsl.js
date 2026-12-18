@@ -1,11 +1,11 @@
 /* 所有着色器共享的 frame 常量块与公共函数 */
 
-export const FRAME_FLOATS = 168;
+export const FRAME_FLOATS = 236;
 export const OFF = {
   viewProj: 0, invViewProj: 16, view: 32, prevViewProj: 48, reflVP: 64, reflInvVP: 80,
   camPos: 96, sunDir: 100, sunColor: 104, skyIrr: 108, wind: 112, screen: 116, misc: 120,
   mat: 124, mat2: 128, shore: 132, shore2: 136, boat: 140, jitter: 144, horizon: 148,
-  region: 152, extra: 156, extra2: 160, detail: 164,
+  region: 152, extra: 156, extra2: 160, detail: 164, shadow: 168, shadowCascades: 232,
 };
 
 export const FRAME_STRUCT = /* wgsl */`
@@ -34,6 +34,8 @@ struct Frame {
   extra: vec4f,      // gustAmount，slickAmount，streakAmount，焦散强度
   extra2: vec4f,     // seaLevel，太阳方位角，相机处水面高度，粒子数
   detail: vec4f,     // 海面细节偏移 xy，保留，保留
+  shadow: array<mat4x4f, 4>,   // 4 级级联阴影光矩阵
+  shadowCascades: vec4f,       // 级联距离阈值 x/y/z，w 保留
 };
 `;
 
@@ -63,11 +65,14 @@ export const G1_DECL = /* wgsl */`
 @group(1) @binding(6) var skyViewLut: texture_2d<f32>;
 @group(1) @binding(7) var cloudTex: texture_2d<f32>;
 @group(1) @binding(8) var envCube: texture_cube<f32>;
-@group(1) @binding(9) var shadowTex: texture_depth_2d;
+@group(1) @binding(9) var shadowTex: texture_depth_2d_array;
 @group(1) @binding(10) var shadowSamp: sampler_comparison;
 @group(1) @binding(11) var<storage, read> shBuf: array<vec3f, 9>;
 @group(1) @binding(12) var lutSamp: sampler;
 @group(1) @binding(13) var cubeSamp: sampler;
+/* 破浪唇站位表（坐标等宽 0.6 m，每帧 compute 预计算；仅唇幕/粒子渲染读取） */
+struct Station { a: vec4f, b: vec4f, c: vec4f };
+@group(1) @binding(14) var<storage, read> stations: array<Station>;
 `;
 
 /* group 2：水面片元专用的不透明拷贝与折射图 */
@@ -87,15 +92,55 @@ export const G3_DECL = /* wgsl */`
 @group(2) @binding(3) var uwB: texture_2d<f32>;
 @group(2) @binding(4) var uwA2: texture_2d<f32>;
 @group(2) @binding(5) var uwB2: texture_2d<f32>;
+@group(2) @binding(7) var surfDiffTex: texture_2d_array<f32>;
+@group(2) @binding(8) var surfNormTex: texture_2d_array<f32>;
+@group(2) @binding(9) var surfArmTex: texture_2d_array<f32>;
 `;
 
-/* 阴影图（单张 2048²，覆盖区域附近）：把阴影矩阵放在 reflVP 槽位 */
+/* 4 级级联阴影图（depth32float 2D 数组，4 层）：按到相机距离选级联 */
 export const SHADOW_WGSL = /* wgsl */`
 fn sunShadow(wp: vec3f) -> f32 {
-  let lp = F.reflVP * vec4f(wp, 1.0);
+  let dist = distance(wp, F.camPos.xyz);
+  var c = 3;
+  if (dist <= F.shadowCascades.z) { c = 2; }
+  if (dist <= F.shadowCascades.y) { c = 1; }
+  if (dist <= F.shadowCascades.x) { c = 0; }
+  let lp = F.shadow[c] * vec4f(wp, 1.0);
   let uv = vec2f(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || lp.z <= 0.0 || lp.z >= 1.0) { return 1.0; }
-  return textureSampleCompareLevel(shadowTex, shadowSamp, uv, lp.z - 0.0015);
+  let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  let s = textureSampleCompareLevel(shadowTex, shadowSamp, uv, c, lp.z - 0.0022);
+  return mix(1.0, s, smoothstep(0.0, 0.035, edge));
+}
+/* 浪花水雾遮挡（解析近似）：沿太阳方向对破浪唇喷出的水雾云团做体积衰减，
+ * 让地面与水面看到浪花的柔和影子。stations 由近岸预计算通道每帧写入。 */
+fn breakersSprayShadow(p: vec3f, tag: f32) -> f32 {
+  let n = i32(arrayLength(&stations));
+  if (n <= 0) { return 1.0; }
+  let sd = normalize(F.sunDir.xyz);
+  let sx = clamp(i32(floor((p.x - (-150.0)) / 0.6 + 0.5)), 0, n - 1);
+  let st = stations[u32(sx)];
+  let valid = st.a.z * st.c.w;
+  var occ = 0.0;
+  if (valid > 0.01) {
+    let root = vec3f(st.a.x, st.c.z, st.a.y);
+    let H = max(st.b.y, 0.05);
+    let dir = st.c.xy;
+    for (var i = 0; i < 4; i++) {
+      let t = (f32(i) + 0.5) / 4.0;
+      // 水雾云团：从浪峰向落水点上方散开，随太阳风略微下风漂移
+      let c = root + vec3f(dir.x, 0.0, dir.y) * (H * (0.25 + 1.5 * t))
+            + vec3f(0.0, H * (0.35 + 0.55 * sin(t * 3.14159) + 0.35 * t), 0.0);
+      let d = c - p;
+      let along = dot(d, sd);
+      if (along > -0.5) {
+        let perp = d - sd * along;
+        let r2 = 1.1 + H * (1.2 + t * 1.8);
+        occ += valid * select(0.0, 1.0, along > 0.0) * exp(-dot(perp, perp) / r2) * (1.0 - 0.55 * t);
+      }
+    }
+  }
+  return clamp(exp(-occ * mix(0.55, 0.3, clamp(tag, 0.0, 1.0))), 0.42, 1.0);
 }
 `;
 
@@ -196,6 +241,7 @@ export class FrameUBO {
     return this.buffer;
   }
   m4(name, m) { this.data.set(m, OFF[name]); }
+  m4n(name, i, m) { this.data.set(m, OFF[name] + i * 16); }
   v4(name, x, y, z, w) {
     const o = OFF[name];
     this.data[o] = x; this.data[o + 1] = y; this.data[o + 2] = z; this.data[o + 3] = w;

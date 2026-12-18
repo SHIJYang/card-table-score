@@ -128,7 +128,9 @@ fn aces(x: vec3f) -> vec3f {
   color = (color - 0.5) * 1.06 + 0.5;
   let vig = 1.0 - 0.2 * smoothstep(0.45, 1.0, length(in.uv - 0.5) * 1.35);
   color *= vig;
-  color = pow(clamp(color, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  // 最后一步精确编码到 sRGB（分段函数，避免 2.2 近似让暗部整体偏亮/发灰）
+  let cc = clamp(color, vec3f(0.0), vec3f(1.0));
+  color = select(cc * 12.92, 1.055 * pow(cc, vec3f(1.0 / 2.4)) - 0.055, cc > vec3f(0.0031308));
   color += (hash21(in.pos.xy) - 0.5) / 255.0;
   return vec4f(color, 1.0);
 }

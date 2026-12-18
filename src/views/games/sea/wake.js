@@ -18,7 +18,7 @@ const LAYERS = [
 
 /* 尾迹通道不读 frame 常量，但公共函数与地形函数里引用了 F：给一个全零的常量实例占位 */
 const DUMMY_F = FRAME_STRUCT + /* wgsl */`
-const F = Frame(${Array(6).fill('mat4x4f()').join(', ')}, ${Array(18).fill('vec4f()').join(', ')});
+const F = Frame(${Array(6).fill('mat4x4f()').join(', ')}, ${Array(18).fill('vec4f()').join(', ')}, array<mat4x4f, 4>(mat4x4f(), mat4x4f(), mat4x4f(), mat4x4f()), vec4f());
 `;
 
 const UPDATE_WGSL = DUMMY_F + COMMON_WGSL + /* wgsl */`

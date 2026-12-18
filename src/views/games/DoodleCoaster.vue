@@ -280,7 +280,8 @@ async function copyLink() {
 .coaster-page {
   position: relative;
   height: calc(100vh - 55px);
-  min-height: 420px;
+  height: calc(100dvh - 55px);
+  min-height: 320px;
   width: 100%;
   overflow: hidden;
   background: #f6f5ef;
@@ -288,6 +289,7 @@ async function copyLink() {
   font-family: var(--sans, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
   touch-action: none;
   overscroll-behavior: none;
 
@@ -350,7 +352,7 @@ async function copyLink() {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 14px;
+  padding: calc(12px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 12px calc(14px + env(safe-area-inset-left));
   pointer-events: none;
 }
 .brand {
@@ -442,8 +444,8 @@ async function copyLink() {
 /* ---------- 迷你地图 ---------- */
 .minimap {
   position: absolute;
-  left: 12px;
-  top: 62px;
+  left: calc(12px + env(safe-area-inset-left));
+  top: calc(62px + env(safe-area-inset-top));
   z-index: 8;
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.72);
@@ -535,14 +537,14 @@ async function copyLink() {
 .startbar {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 8;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  width: min(420px, calc(100vw - 24px));
+  width: min(420px, calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
 
   .readymsg {
     max-width: 100%;
@@ -588,13 +590,17 @@ async function copyLink() {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 16px 12px 18px;
+  padding: calc(16px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
   background: linear-gradient(rgba(20, 32, 43, 0) 40%, rgba(20, 32, 43, 0.35));
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   touch-action: pan-y;
 }
 .card {
   width: min(440px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
   padding: 20px 20px 16px;
   border-radius: 24px;
   background: linear-gradient(160deg, #ffffff, #faf7f1);
@@ -681,10 +687,10 @@ async function copyLink() {
 .toast {
   position: absolute;
   left: 50%;
-  top: 62px;
+  top: calc(62px + env(safe-area-inset-top));
   transform: translate(-50%, -8px);
   z-index: 30;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right));
   padding: 10px 16px;
   border-radius: 12px;
   background: #14202b;
@@ -722,6 +728,29 @@ async function copyLink() {
     padding: 13px 10px;
   }
 }
+@media (max-height: 560px) {
+  .hint {
+    top: 46%;
+    padding: 14px 16px 10px;
+    .pen { display: none; }
+    h1 { font-size: clamp(20px, 5vw, 28px); }
+    p { margin-top: 8px; font-size: 13px; }
+  }
+  .about-list { font-size: 12.5px; line-height: 1.6; }
+}
+@media (max-height: 440px) {
+  .coaster-page { min-height: 0; }
+  .card { padding: 12px 14px 10px; }
+  .name { font-size: 19px; margin-bottom: 8px; }
+  .kick { margin: 0 0 4px; }
+  .btn { padding: 11px 8px; font-size: 14px; }
+  .summary { margin-bottom: 8px; padding: 6px 10px; }
+  .small { display: none; }
+  .startbar { bottom: calc(8px + env(safe-area-inset-bottom)); gap: 6px; }
+  .startbar .btn { padding: 12px 8px; }
+  .startbar .go { font-size: 17px; }
+  .readymsg { padding: 6px 12px; font-size: 12px; }
+}
 @media (max-width: 440px) {
   .hint h1 {
     letter-spacing: -0.02em;
@@ -729,6 +758,14 @@ async function copyLink() {
   .brand span {
     display: none;
   }
+  .hud { gap: 6px; }
+  .startbar .readymsg { font-size: 12.5px; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .hb { height: 44px; min-width: 44px; border-radius: 22px; }
+  .hb.tog { width: 44px; }
+  .btn { min-height: 46px; }
+  .btn:active { filter: brightness(0.94); }
 }
 .card.about {
   align-self: center;

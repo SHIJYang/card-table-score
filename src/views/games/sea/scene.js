@@ -6,6 +6,7 @@ import { TERRAIN_WGSL, terrainHeight } from './terrain.js';
 import { SKY_WGSL } from './atmosphere.js';
 import { CAUSTIC_SAMPLE_WGSL } from './caustics.js';
 import { UW_SAMPLE_WGSL } from './underwater.js';
+import { SURF_SIZE } from './textures.js';
 
 export const NEAR_RECT = { x0: -400, x1: 400, z0: -460, z1: 340 };
 const f = (v) => Number(v).toFixed(6);
@@ -19,13 +20,46 @@ struct SceneU { vp: mat4x4f, flags: vec4f };
 /* 表面着色（共享）：地形沙面细节/湿沙/水下焦散/空气透视。
  * 既用于本文件的场景管线，也被 coaster3d 的轨道、车辆、树木等扩展模块复用。 */
 export const SHADE_WGSL = /* wgsl */`
-fn shadeSurface(wp: vec3f, nrmIn: vec3f, colIn: vec3f, kind: f32) -> vec3f {
+struct SurfTex { d: vec3f, n: vec2f, rough: f32, metal: f32 };
+fn surfSample(layer: i32, uv: vec2f, lod: f32) -> SurfTex {
+  var s: SurfTex;
+  let d = textureSampleLevel(surfDiffTex, anisoSamp, uv, layer, lod);
+  let nm = textureSampleLevel(surfNormTex, anisoSamp, uv, layer, lod);
+  let arm = textureSampleLevel(surfArmTex, anisoSamp, uv, layer, lod);
+  s.d = d.rgb;
+  s.n = nm.xy * 2.0 - 1.0;
+  s.rough = arm.g;
+  s.metal = arm.b;
+  return s;
+}
+/* 把贴图差值归一化到平均色附近：保留调色板/主题色，只叠加真实材质细节 */
+fn surfTC(s: SurfTex, avg: vec3f, on: f32) -> vec3f {
+  return mix(vec3f(1.0), clamp(s.d / max(avg, vec3f(0.02)), vec3f(0.2), vec3f(4.0)), on);
+}
+fn triUV(p: vec3f, n: vec3f, s: f32) -> vec2f {
+  let a = abs(n);
+  if (a.y >= a.x && a.y >= a.z) { return p.xz * s; }
+  if (a.x >= a.z) { return p.zy * s; }
+  return p.xy * s;
+}
+const SAND_AVG: vec3f = vec3f(0.257, 0.170, 0.104);
+const GRASS_AVG: vec3f = vec3f(0.348, 0.232, 0.097);
+const ROCK_AVG: vec3f = vec3f(0.086, 0.055, 0.022);
+const WOOD_AVG: vec3f = vec3f(0.525, 0.255, 0.123);
+const BARK_AVG: vec3f = vec3f(0.140, 0.093, 0.048);
+const METAL_AVG: vec3f = vec3f(0.109, 0.063, 0.044);
+const STONE_AVG: vec3f = vec3f(0.300, 0.280, 0.250);
+
+fn shadeSurface(wp: vec3f, nrmIn: vec3f, colIn: vec3f, kind: f32, lp: vec3f) -> vec3f {
   let seaLevel = F.extra2.x;
   // 屏幕上一个像素盖住多大一片海底：焦散亮线分辨不出来时退回平均值 1
   let fp = max(length(dpdx(wp.xz)), length(dpdy(wp.xz)));
   var n = normalize(nrmIn);
   var albedo = colIn;
+  var rough = 0.78;
+  var metal = 0.0;
   let tone = F.mat2.z;
+  let surfOn = F.shadowCascades.w;
   if (kind < 0.5) {
     n = terrainNormal(wp.xz);
     // 沙面细节：细风成波纹（约 0.55 m，沿岸走向 + 蜿蜒，两个八度避免整齐"瓦楞"）+ 砂粒级颗粒明暗；随像素足迹淡出防闪烁
@@ -58,12 +92,80 @@ fn shadeSurface(wp: vec3f, nrmIn: vec3f, colIn: vec3f, kind: f32) -> vec3f {
     let rockK = clamp(smoothstep(0.16, 0.42, 1.0 - n.y) + smoothstep(21.0, 31.0, hgt) * 0.55, 0.0, 1.0) * grass;
     let rockC = mix(vec3f(0.40, 0.37, 0.32), vec3f(0.55, 0.51, 0.45), macroN) * (0.8 + 0.4 * nz);
     c = mix(c, rockC, rockK);
-    // 湿沙：更深、更饱和（偏暖的暗色），而不是简单乘灰色
+    // PBR 贴图：沙 / 草 / 岩按分层权重混合（归一化差值 × 程序化色，二者都在同一线性空间）
+    let wRock = clamp(max(rockK, high * 0.72), 0.0, 1.0);
+    let wGrass = clamp(grass * (1.0 - wRock), 0.0, 1.0);
+    let wSand = clamp(1.0 - grass, 0.0, 1.0);
+    let lodS = log2(max(fp * ${SURF_SIZE}.0 * 0.22, 1.0));
+    let lodG = log2(max(fp * ${SURF_SIZE}.0 * 0.16, 1.0));
+    let lodR = log2(max(fp * ${SURF_SIZE}.0 * 0.11, 1.0));
+    let ts = surfSample(0, wp.xz * 0.22, lodS);
+    let tg = surfSample(1, wp.xz * 0.16, lodG);
+    let tr = surfSample(2, wp.xz * 0.11, lodR);
+    let tcM = wSand * surfTC(ts, SAND_AVG, surfOn) + wGrass * surfTC(tg, GRASS_AVG, surfOn) + wRock * surfTC(tr, ROCK_AVG, surfOn);
+    c *= tcM;
+    let tnMix = (ts.n * wSand + tg.n * wGrass + tr.n * wRock) * surfOn;
+    let tnK = 0.16 + 0.5 * wRock;
+    n = normalize(n + vec3f(tnMix.x * tnK, 0.0, -tnMix.y * tnK));
+    let roughMix = wSand * ts.rough + wGrass * tg.rough + wRock * tr.rough;
+    rough = select(0.82, clamp(roughMix / max(wSand + wGrass + wRock, 1e-3), 0.08, 1.0), surfOn > 0.5);
+    // 湿沙：更深、更饱和（偏暖的暗色），而不是简单乘灰色；同时变光滑产生湿润反光
     c *= mix(vec3f(1.0), vec3f(0.56, 0.47, 0.38), wet);
+    rough = mix(rough, 0.24, wet * 0.85);
     albedo = c;
+  } else if (kind > 2.5) {
+    // 树：kind = 3 + 摆动权重；绿色为叶、棕色为树干树皮
+    let isLeaf = colIn.g > colIn.r * 0.95;
+    if (isLeaf) {
+      let lod = log2(max(fp * ${SURF_SIZE}.0 * 0.32, 1.0));
+      let s = surfSample(1, triUV(wp, n, 0.32) + vec2f(wp.y * 0.07, 0.0), lod);
+      albedo *= mix(vec3f(1.0), surfTC(s, GRASS_AVG, surfOn * 0.45), 1.0);
+      rough = mix(0.72, s.rough, surfOn * 0.5);
+      n = normalize(n + vec3f(s.n.x, 0.0, -s.n.y) * 0.22 * surfOn);
+    } else {
+      let lod = log2(max(fp * ${SURF_SIZE}.0 * 0.65, 1.0));
+      let s = surfSample(4, triUV(wp, n, 0.65), lod);
+      albedo *= surfTC(s, BARK_AVG, surfOn);
+      rough = mix(0.88, s.rough, surfOn);
+      n = normalize(n + vec3f(s.n.x, 0.0, -s.n.y) * 0.35 * surfOn);
+    }
+    metal = 0.0;
+  } else if (kind > 1.5) {
+    // 船（kind = 2）：局部坐标采样，避免贴图随船在世界里滑动
+    let paintedMetal = (colIn.g > 0.82 && colIn.b > 0.8) || (colIn.b > colIn.r + 0.04);
+    let layer = select(3, 5, paintedMetal);
+    let sc = select(0.55, 0.85, paintedMetal);
+    let lod = log2(max(fp * ${SURF_SIZE}.0 * sc, 1.0));
+    let s = surfSample(layer, triUV(lp, n, sc), lod);
+    let tc = surfTC(s, select(WOOD_AVG, METAL_AVG, paintedMetal), surfOn);
+    albedo *= mix(vec3f(1.0), tc, select(1.0, 0.42, paintedMetal));
+    rough = mix(select(0.72, 0.38, paintedMetal), s.rough, surfOn);
+    metal = select(0.0, 0.35, paintedMetal) * surfOn;
+    n = normalize(n + vec3f(s.n.x, 0.0, -s.n.y) * 0.25 * surfOn);
+  } else {
+    // 静态道具：栈桥木板 / 岸边礁石 / 轨道与站台等按位置与颜色分类
+    let nearPier = wp.x > -35.0 && wp.x < -25.0 && wp.z > -48.0 && wp.z < 12.0 && wp.y > -1.0 && wp.y < 8.0;
+    let cr = colIn.r; let cg = colIn.g; let cb = colIn.b;
+    let spread = max(cr, max(cg, cb)) - min(cr, min(cg, cb));
+    let isRock = !nearPier && wp.y < 2.8 && wp.y > -4.0 && spread < 0.1 && cr > 0.35 && cr < 0.66;
+    let isMetalProp = !nearPier && !isRock && spread < 0.1 && cr > 0.78;
+    let layer = select(select(5, 2, isRock), 3, nearPier);
+    let sc = select(select(0.4, 0.35, isRock), 0.5, nearPier);
+    let lod = log2(max(fp * ${SURF_SIZE}.0 * sc, 1.0));
+    let uv = select(triUV(wp, n, sc), vec2f(wp.x * 0.45, wp.z * 0.55), nearPier);
+    let s = surfSample(layer, uv, lod);
+    var avg = METAL_AVG;
+    if (nearPier) { avg = WOOD_AVG; } else if (isRock) { avg = ROCK_AVG; } else if (isMetalProp) { avg = METAL_AVG; }
+    let tcMix = select(select(0.2, 1.0, isRock), 1.0, nearPier);
+    let tc = surfTC(s, avg, surfOn);
+    albedo *= mix(vec3f(1.0), tc, tcMix);
+    rough = mix(select(0.65, 0.78, isRock), s.rough, surfOn * 0.75);
+    metal = select(0.0, 0.08, isMetalProp) * surfOn;
+    if (isMetalProp) { rough = mix(0.42, s.rough, surfOn * 0.4); }
+    n = normalize(n + vec3f(s.n.x, 0.0, -s.n.y) * select(0.3, 0.45, nearPier || isRock) * surfOn);
   }
   let L = normalize(F.sunDir.xyz);
-  let sunLight = F.sunColor.rgb * cloudsShadow(wp) * sunShadow(wp);
+  let sunLight = F.sunColor.rgb * cloudsShadow(wp) * sunShadow(wp) * breakersSprayShadow(wp, 0.0);
   var color: vec3f;
   if (wp.y < seaLevel) {
     // 水下光照：按烘焙图里的水深与焦散衰减
@@ -73,7 +175,26 @@ fn shadeSurface(wp: vec3f, nrmIn: vec3f, colIn: vec3f, kind: f32) -> vec3f {
     let ambU = skyIrradiance(vec3f(0.0, 1.0, 0.0)) * exp(-sigT * uw.dist * 0.6);
     color = albedo * (sunU * max(dot(n, L), 0.0) / PI + ambU);
   } else {
-    color = albedo * (sunLight * max(dot(n, L), 0.0) / PI + skyIrradiance(n));
+    let NoL = max(dot(n, L), 0.0);
+    let diffC = albedo * (1.0 - metal);
+    color = diffC * (sunLight * NoL / PI + skyIrradiance(n));
+    // GGX 高光：太阳方向主光（湿沙、金属、船体漆面获得真实粗糙度反光）
+    let V = normalize(F.camPos.xyz - wp);
+    let Hh = normalize(V + L);
+    let NoV = max(dot(n, V), 1e-3);
+    let NoH = max(dot(n, Hh), 0.0);
+    let VoH = max(dot(V, Hh), 0.0);
+    let a = clamp(rough, 0.045, 1.0);
+    let a2 = a * a;
+    let a4 = a2 * a2;
+    let dGGX = a4 / (PI * pow(NoH * NoH * (a4 - 1.0) + 1.0, 2.0));
+    let kG = (a + 1.0) * (a + 1.0) / 8.0;
+    let gV = NoV / (NoV * (1.0 - kG) + kG);
+    let gL = NoL / (NoL * (1.0 - kG) + kG);
+    let F0 = mix(vec3f(0.04), albedo, metal);
+    let Fs = F0 + (vec3f(1.0) - F0) * pow(1.0 - VoH, 5.0);
+    let spec = Fs * (dGGX * gV * gL / (4.0 * NoV * max(NoL, 1e-3) + 1e-4)) * NoL * sunLight;
+    color += spec;
   }
   // 空气透视
   let viewDist = length(F.camPos.xyz - wp);
@@ -97,6 +218,7 @@ struct SOut {
   @location(3) kind: f32,
   @location(4) cur: vec4f,
   @location(5) prev: vec4f,
+  @location(6) lp: vec3f,     // 局部坐标（船体贴图采样用）
 };
 
 fn place(in: SIn) -> mat2x3f {
@@ -131,7 +253,7 @@ fn place(in: SIn) -> mat2x3f {
   var o: SOut;
   let pn = place(in);
   o.wp = pn[0]; o.nrm = pn[1];
-  o.col = in.col; o.kind = in.kind;
+  o.col = in.col; o.kind = in.kind; o.lp = in.pos;
   o.pos = S.vp * vec4f(pn[0], 1.0);
   o.cur = F.viewProj * vec4f(pn[0], 1.0);
   o.prev = F.prevViewProj * vec4f(pn[0], 1.0);
@@ -139,7 +261,7 @@ fn place(in: SIn) -> mat2x3f {
 }
 
 fn shade(in: SOut) -> vec3f {
-  return shadeSurface(in.wp, in.nrm, in.col, in.kind);
+  return shadeSurface(in.wp, in.nrm, in.col, in.kind, in.lp);
 }
 
 struct OOut {
@@ -311,11 +433,11 @@ export class Scene {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
     });
-    // 三份场景矩阵
+    // 三份场景矩阵（主通道 / 折射通道）+ 4 级级联阴影矩阵
     this.uData = new Float32Array(20);
     this.uMain = this._ubo();
     this.uRefr = this._ubo();
-    this.uShadow = this._ubo();
+    this.uShadows = [0, 1, 2, 3].map(() => this._ubo());
     // 扩展静态/动态网格（过山车轨道、树木、车厢、礁石等）：由外部模块注册，随场景一起走主/折射/阴影通道
     this.extras = [];
     // 拷贝通道
@@ -334,11 +456,14 @@ export class Scene {
     return b;
   }
 
-  setMatrices(viewProj, refrVP, lightVP) {
+  setMatrices(viewProj, refrVP, lightVPs) {
     const q = this.device.queue;
     this.uData.set(viewProj, 0); this.uData[16] = 0; q.writeBuffer(this.uMain, 0, this.uData);
     this.uData.set(refrVP, 0); this.uData[16] = 1; q.writeBuffer(this.uRefr, 0, this.uData);
-    this.uData.set(lightVP, 0); this.uData[16] = 2; q.writeBuffer(this.uShadow, 0, this.uData);
+    const mats = Array.isArray(lightVPs) ? lightVPs : [lightVPs, lightVPs, lightVPs, lightVPs];
+    for (let c = 0; c < 4; c++) {
+      this.uData.set(mats[c], 0); this.uData[16] = 2; q.writeBuffer(this.uShadows[c], 0, this.uData);
+    }
   }
 
   _draw(pass, pipeline) {

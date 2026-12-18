@@ -218,7 +218,7 @@ export const useSettingsStore = defineStore('settings', () => {
   function resetSettings() {
     setTheme('light')
     setLanguage('zh-CN')
-    setSoundEnabled(true)
+    setSoundEnabled(false)
     setMusicEnabled(false)
     setVolume(50)
     setFontSize('medium')

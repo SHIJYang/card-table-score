@@ -70,6 +70,7 @@ const routes = [
     },
 
     // ===== 曾注销的页面：默认关闭，开启前不下载代码块 =====
+    toggleableRoute('/coaster', 'Coaster', 'coaster', { defaultEnabled: false, legacy: true }),
     toggleableRoute('/dog', 'Dog', 'dog', { inMenu: false,defaultEnabled: false, legacy: true  }),
     toggleableRoute('/pixel-stack', 'PixelStack', 'pixelStack', { defaultEnabled: false, legacy: true }),
     toggleableRoute('/harbor', 'JellyHarbor', 'jellyHarbor', { defaultEnabled: false, legacy: true }),

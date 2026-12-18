@@ -1,8 +1,9 @@
-/* 程序化纹理：全部现场生成，零外部资产
+/* 纹理：程序化纹理现场生成 + 外部 CC0 PBR 贴图（public/textures/）
  * - 海面细节噪声 256² rgba16float（阵风/油膜/风纹用，四通道不同种子）
  * - 浪花蕾丝 512² rgba8（CPU 生成完整 mip 链后一次性上传）
  * - 泡沫图案 1024² rgba16float（GPU 一次生成 + mip）
  * - 方向贴图 512² rgba16float（CPU 多方向搜索）
+ * - 表面 PBR 贴图 7 层 2D 数组（diff sRGB / 法线 / ARM，1024² + mip，失败回退中性贴图）
  */
 import { CFG } from './config.js';
 import { FS_VS, hashI, noise2, sampler, clamp } from './gpu.js';
@@ -320,6 +321,103 @@ export function makeDirectionMap(device) {
     }
   }
   return upload(device, data, N, 'rgba16float', 1, 'dir-map');
+}
+
+/* ---------- 外部 PBR 贴图（CC0，来自 public/textures/）：沙 / 草 / 岩 / 木 / 树皮 / 金属 / 石 ----------
+ * 三张 2D 数组贴图（diff sRGB、OpenGL 法线、ARM= AO/粗糙度/金属度），每层 1024² + 完整 mip 链。
+ * 加载失败（离线等）时退回 1×1 中性贴图，着色器里的程序化配色仍然生效。 */
+export const SURF_SIZE = 1024;
+export const SURF_LAYERS = [
+  { key: 'sand', diff: 'coast_sand_01_diff_2k.jpg', nor: 'coast_sand_01_nor_gl_2k.jpg', arm: 'coast_sand_01_arm_2k.jpg' },
+  { key: 'grass', diff: 'leafy_grass_diff_2k.jpg', nor: 'leafy_grass_nor_gl_1k.jpg', arm: 'leafy_grass_arm_1k.jpg' },
+  { key: 'rock', diff: 'coast_sand_rocks_02_diff_2k.jpg', nor: 'coast_sand_rocks_02_nor_gl_2k.jpg', arm: 'coast_sand_rocks_02_arm_2k.jpg' },
+  { key: 'wood', diff: 'wooden_floor_02_diff_2k.jpg', nor: 'wooden_floor_02_nor_gl_2k.jpg', arm: 'wooden_floor_02_arm_2k.jpg' },
+  { key: 'bark', diff: 'bark_brown_02_diff_1k.jpg', nor: 'bark_brown_02_nor_gl_1k.jpg', arm: 'bark_brown_02_arm_1k.jpg' },
+  { key: 'metal', diff: 'metal_plate_02_diff_2k.jpg', nor: 'metal_plate_02_nor_gl_2k.jpg', arm: 'metal_plate_02_arm_2k.jpg' },
+  { key: 'stone', diff: 'stone_tiles_03_diff_2k.jpg', nor: 'stone_tiles_03_nor_gl_2k.jpg', arm: 'stone_tiles_03_arm_2k.jpg' },
+];
+export const SURF_N = SURF_LAYERS.length;
+
+function surfaceFallback(device) {
+  const T = GPUTextureUsage;
+  const mk = (label, format, px) => {
+    const tex = device.createTexture({ label, size: [1, 1, SURF_N], format, usage: T.TEXTURE_BINDING | T.COPY_DST });
+    const data = new Uint8Array(4 * SURF_N);
+    for (let i = 0; i < SURF_N; i++) data.set(px, i * 4);
+    device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, SURF_N]);
+    return tex.createView({ dimension: '2d-array' });
+  };
+  return {
+    diffView: mk('surf-diff-fallback', 'rgba8unorm-srgb', [255, 255, 255, 255]),
+    normView: mk('surf-norm-fallback', 'rgba8unorm', [128, 128, 255, 255]),
+    armView: mk('surf-arm-fallback', 'rgba8unorm', [255, 210, 0, 255]),
+    loaded: false,
+  };
+}
+
+async function fetchBitmap(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  const opt = { colorSpaceConversion: 'none', premultiplyAlpha: 'none', resizeWidth: SURF_SIZE, resizeHeight: SURF_SIZE, resizeQuality: 'high' };
+  return createImageBitmap(blob, opt);
+}
+
+function bitmapPixels(bitmap) {
+  const c = document.createElement('canvas');
+  c.width = SURF_SIZE; c.height = SURF_SIZE;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, SURF_SIZE, SURF_SIZE);
+  const d = ctx.getImageData(0, 0, SURF_SIZE, SURF_SIZE).data;
+  bitmap.close?.();
+  return d;
+}
+
+export async function loadSurfaceTextures(device) {
+  try {
+    const base = `${import.meta.env.BASE_URL ?? '/'}textures/`;
+    const T = GPUTextureUsage;
+    const levels = Math.floor(Math.log2(SURF_SIZE)) + 1;
+    const mkTex = (label, format) => device.createTexture({
+      label, size: [SURF_SIZE, SURF_SIZE, SURF_N], format, mipLevelCount: levels,
+      usage: T.TEXTURE_BINDING | T.RENDER_ATTACHMENT | T.COPY_DST,
+    });
+    const diffTex = mkTex('surf-diff', 'rgba8unorm-srgb');
+    const normTex = mkTex('surf-norm', 'rgba8unorm');
+    const armTex = mkTex('surf-arm', 'rgba8unorm');
+    const texFor = { diff: diffTex, nor: normTex, arm: armTex };
+    // 限并发，避免一次性把 21 张 2k 图全部解码进内存
+    const jobs = [];
+    for (let i = 0; i < SURF_LAYERS.length; i++) {
+      for (const kind of ['diff', 'nor', 'arm']) jobs.push({ i, kind, url: base + SURF_LAYERS[i][kind] });
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < jobs.length) {
+        const j = jobs[cursor++];
+        const bmp = await fetchBitmap(j.url);
+        const px = bitmapPixels(bmp);
+        device.queue.writeTexture(
+          { texture: texFor[j.kind], mipLevel: 0, origin: { x: 0, y: 0, z: j.i } },
+          px, { bytesPerRow: SURF_SIZE * 4, rowsPerImage: SURF_SIZE }, [SURF_SIZE, SURF_SIZE, 1],
+        );
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    const enc = device.createCommandEncoder();
+    const lin = sampler(device, { label: 'surf-mip' });
+    for (const t of [diffTex, normTex, armTex]) downsampleChain(device, enc, t, levels, lin, SURF_N);
+    device.queue.submit([enc.finish()]);
+    return {
+      diffView: diffTex.createView({ dimension: '2d-array' }),
+      normView: normTex.createView({ dimension: '2d-array' }),
+      armView: armTex.createView({ dimension: '2d-array' }),
+      loaded: true,
+    };
+  } catch (err) {
+    console.warn('[sea] 外部贴图加载失败，使用中性贴图回退：', err?.message || err);
+    return surfaceFallback(device);
+  }
 }
 
 export function makeSamplers(device) {

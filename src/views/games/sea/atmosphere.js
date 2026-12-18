@@ -232,6 +232,10 @@ fn skyRadiance(dir: vec3f) -> vec3f {
   let c = cloudsAt(d);
   return sky * (1.0 - c.a) + c.rgb;
 }
+/* 反射用天空辐亮度（本场景不做 SSR，直接取天空全景） */
+fn skyReflectionRadiance(dir: vec3f) -> vec3f {
+  return skyRadiance(dir);
+}
 /* 云阴影：沿太阳方向投影到云层 */
 fn cloudsShadow(wp: vec3f) -> f32 {
   let sd = F.sunDir.xyz;

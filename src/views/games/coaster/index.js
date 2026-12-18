@@ -105,7 +105,7 @@ export class CoasterEngine {
     const rect = host.getBoundingClientRect()
     const W = Math.max(1, Math.round(rect.width))
     const H = Math.max(1, Math.round(rect.height))
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = Math.max(1, window.devicePixelRatio || 1)
     this.W = W
     this.H = H
     this.DPR = dpr
